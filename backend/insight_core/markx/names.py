@@ -6,6 +6,7 @@ zero ("GR00T" states none). A maker in front is dropped unless it is the family 
 """
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from typing import Any, Dict, Iterable, Optional, Set, Tuple
@@ -23,41 +24,66 @@ FIELDS = ("family", "version", "variant", "size", "build")
 NONE = {f: None for f in FIELDS}
 
 
+# the patterns compiled once (v10.55: each `re.sub(pattern, ...)` looked its pattern up in re's cache, ~1.6M times in a
+# decision run's entity read, and parse's maker pattern, one per maker, was compiled anew ~30,000 times a run: re keeps
+# 512); the same patterns and flags as before
+_GLUE = re.compile(r"(?<=[a-zа-я])(?=\d)")
+_SEPARATORS = re.compile(r"[\s_\-/·,:;()\[\]\"'«»“”]+")
+_AT = re.compile(r"^@+")
+_THE = re.compile(r"^the\s+", re.I)
+_HANDLE = re.compile(r"@?[A-Za-z0-9_]{3,}")
+_TOKEN_SPLIT = re.compile(r"[\s_/]+")
+_GLUED = re.compile(r"([a-z]{2,})(\d+(\.\d+)*[a-z]?)")
+_LEAD0 = re.compile(r"0\d")
+_BARE_VERSION = re.compile(r"^v?\d+(\.\d+)*[a-z]{0,2}$")
+_DOT_X = re.compile(r"(\d)\.x\b", re.I)
+_BRACKETED = re.compile(r"[(\[]([^()\[\]]+)[)\]]")
+_V_PREFIX = re.compile(r"^v(?=\d)")
+MAKER_PATTERNS = 16384   # makers' patterns kept (production 2026-11-27: 11,883 makers of versioned things, 4.6 MB)
+
+
+@functools.lru_cache(maxsize=MAKER_PATTERNS)
+def _maker_prefix(maker: str) -> "re.Pattern[str]":
+    """A maker's name in front of a name, then separators (parse drops it)."""
+    return re.compile(re.escape(unicodedata.normalize("NFKC", maker).strip()) + r"[\s\-_]+", re.I)
+
+
 def base_key(name: Optional[str]) -> str:
     """The name key (mx_mentions.name_key): NFKC, dashes '-', casefold, ё as е, letter-digit glue split, separators
     one space. base_key("Nimbus3.8‑Flash") == base_key("nimbus 3.8 flash")."""
     s = unicodedata.normalize("NFKC", name or "").translate(DASHES).replace("­", "")
     s = s.casefold().replace("ё", "е")
-    s = re.sub(r"(?<=[a-zа-я])(?=\d)", " ", s)
-    return re.sub(r"[\s_\-/·,:;()\[\]\"'«»“”]+", " ", s).strip()
+    s = _GLUE.sub(" ", s)
+    return _SEPARATORS.sub(" ", s).strip()
 
 
 def key(name: Optional[str]) -> str:
     """The identity key: the name key with a leading '@' and a leading 'the ' dropped ("The Acme Times" = "Acme
     Times"; "@acme" = "acme")."""
     s = (name or "").strip()
-    s = re.sub(r"^@+", "", s)
-    s = re.sub(r"^the\s+", "", s, flags=re.I)
+    s = _AT.sub("", s)
+    s = _THE.sub("", s)
     return base_key(s)
 
 
 SQUASH = r"[^0-9a-zа-яͰ-Ͽ一-鿿぀-ヿ가-힯+#]+"   # what squash drops
 # squash(key) in Postgres, spelled exactly as migration 0127's indexes spell it: a query must match it to use them
 SQUASH_SQL = "regexp_replace(key, '" + SQUASH + "', '', 'g')"
+_SQUASH = re.compile(SQUASH)
 
 
 def squash(k: Optional[str]) -> str:
-    return re.sub(SQUASH, "", k or "")
+    return _SQUASH.sub("", k or "")
 
 
 def is_handle(span: Optional[str]) -> bool:
     s = unicodedata.normalize("NFKC", span or "").strip()
-    return bool(re.fullmatch(r"@?[A-Za-z0-9_]{3,}", s)) and (s.startswith("@") or "_" in s)
+    return bool(_HANDLE.fullmatch(s)) and (s.startswith("@") or "_" in s)
 
 
 def handle_forms(span: Optional[str]) -> Dict[str, bool]:
     """{squashed form: whether it drops a word of the handle} ("@acme_ai" -> {"acmeai": False, "acme": True})."""
-    s = re.sub(r"^@+", "", unicodedata.normalize("NFKC", span or "").strip()).casefold()
+    s = _AT.sub("", unicodedata.normalize("NFKC", span or "").strip()).casefold()
     base = squash(s)
     out = {base: False}
     for suf in HANDLE_SUFFIX:
@@ -92,13 +118,13 @@ def language(s: Optional[str]) -> Optional[str]:
 def tokens(name: Optional[str]):
     s = unicodedata.normalize("NFKC", name or "").translate(DASHES).replace("­", "").casefold()
     out = []
-    for t in re.split(r"[\s_/]+", s):
+    for t in _TOKEN_SPLIT.split(s):
         for u in t.split("-"):
             if not u:
                 continue
-            m = re.fullmatch(r"([a-z]{2,})(\d+(\.\d+)*[a-z]?)", u)   # nimbus3.8 -> nimbus, 3.8 ; zeta4o -> zeta, 4o
+            m = _GLUED.fullmatch(u)   # nimbus3.8 -> nimbus, 3.8 ; zeta4o -> zeta, 4o
             # never a number with a leading zero ("gr00t"): letters for o written as zeros
-            lead0 = m is not None and re.match(r"0\d", m.group(2)) is not None
+            lead0 = m is not None and _LEAD0.match(m.group(2)) is not None
             out += [m.group(1), m.group(2)] if m and not lead0 and not SIZE.match(u) and not BUILD.match(u) else [u]
     return out
 
@@ -126,7 +152,7 @@ def _parse0(name: str) -> Dict[str, Optional[str]]:
 def _starts_with_version(rest: str) -> bool:
     """What follows a maker is a bare version ("V4 Pro", "4.1"), not a model code of its own ("B300", "H200")."""
     first = tokens(rest)[:1]
-    return bool(first) and bool(re.match(r"^v?\d+(\.\d+)*[a-z]{0,2}$", first[0])) and not SIZE.match(first[0]) \
+    return bool(first) and bool(_BARE_VERSION.match(first[0])) and not SIZE.match(first[0]) \
         and not BUILD.match(first[0])
 
 
@@ -137,10 +163,10 @@ def parse(name: Optional[str], type_: Optional[str] = None, maker: Optional[str]
         return dict(NONE)
     s = unicodedata.normalize("NFKC", name or "").translate(DASHES)
     if maker:
-        m = re.match(re.escape(unicodedata.normalize("NFKC", maker).strip()) + r"[\s\-_]+", s, flags=re.I)
+        m = _maker_prefix(maker).match(s)
         if m and len(s) > m.end() and not _starts_with_version(s[m.end():]):
             s = s[m.end():]
-    s = re.sub(r"(\d)\.x\b", r"\1", s, flags=re.I)                       # "Kernel 6.x" -> "Kernel 6"
+    s = _DOT_X.sub(r"\1", s)                       # "Kernel 6.x" -> "Kernel 6"
     toks = s.split()
     for i in range(1, len(toks)):                                           # "Saga VII" -> 7
         t = toks[i].casefold()
@@ -193,7 +219,7 @@ def setting(variant: Optional[str], name: Optional[str] = None, type_: Optional[
         return False
     if all(w in SETTING_PLAIN for w in ws):
         return True
-    return any(key(b) == " ".join(ws) for b in re.findall(r"[(\[]([^()\[\]]+)[)\]]", name or ""))
+    return any(key(b) == " ".join(ws) for b in _BRACKETED.findall(name or ""))
 
 
 _VNUM = re.compile(r"(\d+|[a-z]+)")
@@ -203,7 +229,7 @@ def vt(v: Any) -> Optional[Tuple]:
     if v in (None, "", "null"):
         return None
     s = unicodedata.normalize("NFKC", str(v)).casefold().strip()
-    s = re.sub(r"^v(?=\d)", "", s)
+    s = _V_PREFIX.sub("", s)
     parts = _VNUM.findall(s)
     return tuple(int(p) if p.isdigit() else p for p in parts) or None
 

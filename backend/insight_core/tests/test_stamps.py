@@ -146,8 +146,10 @@ class StampsFollowTheRulesTests(unittest.TestCase):
                 lambda row, sources, real=StoriesService._story_post: real({**row, "moved_to": None}, sources))):
             self.assertNotEqual(rules_stamp.__wrapped__(), stories)
         # a mail tracker's query as another page (0109)
+        url_normalization.cache_clear()   # a rule changed in the process (in production: new code, a new process)
         with mock.patch.object(url_normalization, "is_tracking_key", lambda key: key.startswith("utm_")):
             self.assertNotEqual(rules_stamp.__wrapped__(), stories)
+        url_normalization.cache_clear()
         # a date as a name (0111)
         from insight_core.utils import news_rules
         with mock.patch.object(news_rules, "dated", lambda words: False):

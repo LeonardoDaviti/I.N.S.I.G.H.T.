@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Iterable, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -109,10 +110,20 @@ def extract_url_host(value: str | None) -> Optional[str]:
     return _normalize_url(value).host
 
 
+URL_CACHE = 8192   # addresses normalized kept (v10.55: an entity page normalized ~42,000, mostly the same ones)
+
+
 def _normalize_url(value: str | None) -> NormalizedURL:
+    """The address normalized, remembered for the last URL_CACHE addresses (a pure function of the string and of
+    this module's rules, fixed for a process's life: new rules come with new code, a new process; a test that patches
+    a rule clears it, `cache_clear`). The result is frozen, so one is shared."""
     if not isinstance(value, str):
         return NormalizedURL(None, None, None)
+    return _normalized(value)
 
+
+@lru_cache(maxsize=URL_CACHE)
+def _normalized(value: str) -> NormalizedURL:
     raw = value.strip()
     if not raw:
         return NormalizedURL(None, None, None)
@@ -235,3 +246,8 @@ def _extract_youtube_video_id(parsed) -> Optional[str]:
             return path_segments[1]
 
     return None
+
+
+def cache_clear() -> None:
+    """Forget the addresses normalized (after a rule of this module was changed in the process: tests)."""
+    _normalized.cache_clear()
