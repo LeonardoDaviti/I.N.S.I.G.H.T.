@@ -267,9 +267,10 @@ def _current(cur: Any, book: I.Book, roots: Optional[Iterable[str]]) -> Dict[str
     cols = "entity_id::text, url, kind, rule, first_at, post_id::text, owner"
     if roots is not None:
         members = sorted({e for r in roots for e in book.cluster(r)})
-        cur.execute(f"SELECT {cols} FROM mx_entity_addresses WHERE entity_id = ANY(%s::uuid[])", (members,))
+        cur.execute(f"SELECT {cols} FROM mx_entity_addresses WHERE entity_id = ANY(%s::uuid[])"
+                    " ORDER BY entity_id, url, kind, rule", (members,))
     else:
-        cur.execute(f"SELECT {cols} FROM mx_entity_addresses")
+        cur.execute(f"SELECT {cols} FROM mx_entity_addresses ORDER BY entity_id, url, kind, rule")
     rows = cur.fetchall()
     book.prime(ids=[r[0] for r in rows])   # a page's book reads them in one go
     posts = sorted({r[5] for r in rows if r[5]})

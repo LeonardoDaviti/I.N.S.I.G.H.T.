@@ -114,7 +114,7 @@ def stage(cur: Any, *, now: datetime, run_id: Any, days: Optional[Iterable[date]
 def surging(cur: Any, book: I.Book, *, since: date) -> Dict[str, List[Dict[str, Any]]]:
     """{entity root: its current surges since `since`, newest first} (read through merges made after the count)."""
     cur.execute("""SELECT entity_id::text, day, voices, posts, evidence FROM mx_entity_surges
-                    WHERE valid_to IS NULL AND rule = %s AND day >= %s ORDER BY day DESC""", (RULE, since))
+                    WHERE valid_to IS NULL AND rule = %s AND day >= %s ORDER BY day DESC, entity_id""", (RULE, since))
     out: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for eid, day, voices, posts, ev in cur.fetchall():
         out[book.root(eid) or eid].append({"day": day.isoformat(), "voices": voices, "posts": posts,

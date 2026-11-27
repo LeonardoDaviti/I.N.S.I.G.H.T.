@@ -284,7 +284,7 @@ def older_posts(cur: Any, book: I.Book, members: Set[str]) -> List[Dict[str, Any
                     WHERE m.entity_id = ANY(%s::uuid[])
                        OR (m.post_id, m.guide, m.n) IN (SELECT post_id, guide, n FROM mx_entity_pins
                                                         WHERE entity_id = ANY(%s::uuid[]))
-                    ORDER BY m.post_id, m.guide DESC""", (ids, ids))
+                    ORDER BY m.post_id, m.guide DESC, m.n""", (ids, ids))
     rows = cur.fetchall()
     if not rows:
         return []
@@ -1141,7 +1141,7 @@ def mention_context(text: Optional[str], terms: Sequence[str], window: int = CON
     # every mention of a term inside the window, highlighted (the longest first where two overlap)
     marks: List[Tuple[int, int]] = []
     plow = piece.lower()
-    for t in sorted({t.lower().strip() for t in terms if len(t.strip()) >= 2}, key=len, reverse=True):
+    for t in sorted({t.lower().strip() for t in terms if len(t.strip()) >= 2}, key=lambda x: (-len(x), x)):
         pat = (r"(?<!\w)" if t[0].isalnum() else "") + re.escape(t) + (r"(?!\w)" if t[-1].isalnum() else "")
         for m in re.finditer(pat, plow):
             if not any(m.start() < e and s < m.end() for s, e in marks):
@@ -1181,11 +1181,14 @@ def _contexts(cur: Any, members: Set[str], book: I.Book, want: Dict[str, Set[str
                           left(pp.text_copy, %s)
                      FROM posts p LEFT JOIN post_parts pp ON pp.post_id = p.id WHERE p.id = ANY(%s::uuid[])""",
                 (CONTEXT_CHARS, CONTEXT_CHARS, ids))
-    names = sorted({book.ents[m].name for m in members if m in book.ents}, key=len, reverse=True)
+    # longest first, ties by the text: the same terms in the same order in every process (v10.55: a set's and an
+    # unordered read's order chose which mention's sentence a page showed, differing between builds)
+    longest = lambda x: (-len(x), x)
+    names = sorted({book.ents[m].name for m in members if m in book.ents}, key=longest)
     out: Dict[str, Any] = {}
     for pid, content, cut, decode, brk, copy in cur.fetchall():
         text = shown(content, Body(cut=cut, decode_entities=bool(decode), cut_leaves_break=bool(brk), copy=copy))
-        terms = list(dict.fromkeys(sorted(own.get(pid, []), key=len, reverse=True) +
+        terms = list(dict.fromkeys(sorted(own.get(pid, []), key=longest) +
                                    [x.lstrip("@") if x.startswith("@") else x for x in sorted(want[pid])] + names))
         got = mention_context(text, terms)
         if got:
@@ -1231,10 +1234,16 @@ def _rabbit_hole(cur: Any, book: I.Book, root: str, members: Set[str], posts: in
 
 
 def published_edges(cur: Any, book: I.Book, members: Set[str]) -> Tuple[List[str], List[str]]:
-    """(who published these entities, what they published), as roots, most edges first."""
+    """(who published these entities, what they published), as roots, most edges first. Read once a book and set of
+    members (a page asks it for its documents and for its world); the ends' entities, and whether a current reading
+    names them, are asked in one read each (v10.55: a read an end, ~2,800 reads on a big entity's page)."""
     ids = sorted(members)
     if not ids:
         return [], []
+    memo = book.__dict__.setdefault("_published_edges", {})
+    if frozenset(ids) in memo:
+        by_, works_ = memo[frozenset(ids)]
+        return list(by_), list(works_)
     cur.execute("""SELECT a::text, b::text FROM mx_connections WHERE valid_to IS NULL AND relation = 'published'
                       AND a_kind = 'entity' AND b_kind = 'entity' AND (a = ANY(%s::uuid[]) OR b = ANY(%s::uuid[]))""",
                 (ids, ids))
@@ -1246,8 +1255,14 @@ def published_edges(cur: Any, book: I.Book, members: Set[str]) -> Tuple[List[str
         if a in members and rb not in members:
             works[rb] += 1
     named = named_now(cur, book)   # an end no current reading names is not shown
+    ends = sorted(set(by) | set(works))
+    if hasattr(book.ents, "want"):   # a page's lazy book: the ends read in one go
+        book.ents.want(ends)
+    if hasattr(named, "want"):
+        named.want([e for e in ends if e in book.ents])
     order = lambda c: [e for e, _ in sorted(c.items(), key=lambda kv: (-kv[1], kv[0])) if e in book.ents and e in named]
-    return order(by), order(works)
+    memo[frozenset(ids)] = (order(by), order(works))
+    return list(memo[frozenset(ids)][0]), list(memo[frozenset(ids)][1])
 
 
 def _documents(cur: Any, book: I.Book, members: Set[str], lines: Dict[str, Dict[str, Any]], line: Any) -> Dict[str, Any]:
@@ -1324,7 +1339,8 @@ def group(book: I.Book, eid: str) -> Dict[str, Any]:
         return cache[key]
     ms = book.cluster(r)
     fam, org = book.sides(ms)
-    order = sorted(ms, key=lambda m: (m != r, book.ents[m].level in I.VERSION_LEVELS, book.ents[m].name.lower()))
+    order = sorted(ms, key=lambda m: (m != r, book.ents[m].level in I.VERSION_LEVELS, book.ents[m].name.lower(),
+                                      book.ents[m].name, m))
     names = list(dict.fromkeys(book.ents[m].name for m in order))
     cache[key] = {"root": r, "name": book.label(r), "type": book.shown_type(r), "size": len(ms),
                   "names": names[:GROUP_NAMES], "more": max(0, len(names) - GROUP_NAMES),
@@ -1365,7 +1381,10 @@ def _examples(cur: Any, eids: Iterable[str], guide: str, n: int = 2) -> Dict[str
     cur.execute(f"""SELECT DISTINCT ON (m.entity_id, m.post_id) m.entity_id::text, m.post_id::text, m.span, m.role,
                           {pairing.post_date('p')}
                      FROM mx_mentions_now m JOIN posts p ON p.id = m.post_id
-                    WHERE m.guide = ANY(%s) AND m.entity_id = ANY(%s::uuid[])""", (guide, ids))
+                    WHERE m.guide = ANY(%s) AND m.entity_id = ANY(%s::uuid[])
+                    -- a post naming it twice: its subject mention, else its first (v10.55: no order kept any row,
+                    -- and the examples shown changed between builds)
+                    ORDER BY m.entity_id, m.post_id, m.role <> 'subject', m.guide, m.n""", (guide, ids))
     by: Dict[str, List[Tuple]] = defaultdict(list)
     for eid, pid, span, role, at in cur.fetchall():
         by[eid].append((role != "subject", -at.timestamp(), pid, span, role))
@@ -1536,7 +1555,8 @@ def surging_posts(cur: Any, post_ids: Iterable[str]) -> Dict[str, List[Dict[str,
         return {}
     cur.execute("""SELECT s.entity_id::text, s.day, s.voices, p.pid FROM mx_entity_surges s
                      CROSS JOIN LATERAL jsonb_array_elements_text(s.evidence->'posts') AS p(pid)
-                    WHERE s.valid_to IS NULL AND p.pid = ANY(%s)""", (ids,))
+                    WHERE s.valid_to IS NULL AND p.pid = ANY(%s)
+                    ORDER BY p.pid, s.day DESC, s.voices DESC, s.entity_id""", (ids,))
     rows = cur.fetchall()
     if not rows:
         return {}

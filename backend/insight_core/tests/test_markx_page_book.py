@@ -131,6 +131,30 @@ class APagesBook(Ents, built_tests.Stored):
         self.assertEqual(page_named, want)
         self.assertEqual(want, {self.acme, self.nimbus, self.zeta, self.orbit})
 
+    def test_published_edges_read_their_ends_at_once(self):
+        """v10.55: an entity page's published-by / published ends are read in one go, whatever their number (one read
+        an end was ~2,800 reads on a big page), answer as the whole book does, and are read once a page."""
+        from insight_core.markx import entity_views as EV
+        doc = self.ent("Acme Paper", "document")
+        ends = [self.ent(f"Writer {i}", "person") for i in range(30)]
+        for e in ends:
+            self.cur.execute("""INSERT INTO mx_connections (a, a_kind, b, b_kind, relation, rule, evidence)
+                                VALUES (%s, 'entity', %s, 'entity', 'published', 'test', '{}'::jsonb)""", (e, doc))
+        post = self.post(title="Acme Paper by writers")
+        self.named(post, doc, *ends[:20])                   # ten writers no current reading names: not shown
+        whole = I.load_book(self.cur, counts=False)
+        want = EV.published_edges(self.cur, whole, {doc})
+        page = I.lazy_book(self.cur)
+        with mock.patch.object(I, "read_ents", wraps=I.read_ents) as reads, \
+                mock.patch.object(EV, "_names_now", wraps=EV._names_now) as names:
+            got = EV.published_edges(self.cur, page, {doc})
+            again = EV.published_edges(self.cur, page, {doc})
+        self.assertEqual(got, want)
+        self.assertEqual(sorted(got[0]), sorted(ends[:20]))
+        self.assertEqual(again, got)
+        self.assertLessEqual(reads.call_count, 2, "the ends' entities read at once")
+        self.assertEqual(names.call_count, 1, "whether they are named, asked at once; the second ask reads nothing")
+
     def test_it_cannot_be_walked(self):
         page = I.lazy_book(self.cur)
         for walk in (lambda: list(page.ents), lambda: page.alias.items(), lambda: len(page.ents)):

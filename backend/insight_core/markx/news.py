@@ -22,7 +22,8 @@ HAIKU_PER_MILLION = (0.10, 0.50)     # Haiku $ per million tokens in and out
 def _ix_news(cur: Any, since: datetime) -> Tuple[Dict[str, str], Dict[str, Set[str]]]:
     """Mark IX's News rows of the window: {post: row id}, {row id: its posts}."""
     cur.execute("""SELECT np.post_id::text, np.news_id::text FROM news_posts np
-                     JOIN news_stories ns ON ns.id = np.news_id WHERE ns.first_at >= %s""", (since,))
+                     JOIN news_stories ns ON ns.id = np.news_id WHERE ns.first_at >= %s
+                    ORDER BY np.news_id, np.post_id""", (since,))
     of, rows = {}, defaultdict(set)
     for pid, nid in cur.fetchall():
         of[pid] = nid
@@ -681,7 +682,8 @@ def _why(cur: Any, post_ids: Sequence[str]) -> Dict[Tuple[str, str], Dict[str, A
     """{(story, post): its current membership with the judge's relation and words} for these posts."""
     cur.execute("""SELECT sp.story_id::text, sp.post_id::text, sp.role, sp.reason, sp.p, c.answer
                      FROM mx_story_posts sp LEFT JOIN mx_calls c ON c.id = sp.call_id
-                    WHERE sp.valid_to IS NULL AND sp.post_id = ANY(%s::uuid[])""", (list(post_ids),))
+                    WHERE sp.valid_to IS NULL AND sp.post_id = ANY(%s::uuid[])
+                    ORDER BY sp.post_id, sp.story_id""", (list(post_ids),))   # a post's first membership: by story id
     out = {}
     for sid, pid, role, reason, p, answer in cur.fetchall():
         answer = answer or {}
@@ -695,7 +697,8 @@ def _checks(cur: Any, post_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
     if not post_ids:
         return {}
     cur.execute("""SELECT DISTINCT ON (t.a) t.a::text, c.answer FROM mx_tasks t JOIN mx_calls c ON c.task_id = t.id AND c.valid
-                    WHERE t.kind = 'check' AND t.a = ANY(%s::uuid[]) ORDER BY t.a, c.created_at DESC""", (list(post_ids),))
+                    WHERE t.kind = 'check' AND t.a = ANY(%s::uuid[]) ORDER BY t.a, c.created_at DESC, c.id DESC""",
+                (list(post_ids),))
     from insight_core.markx.decide import Verdict
     out = {}
     for pid, answer in cur.fetchall():
@@ -785,7 +788,7 @@ def pages(cur: Any, *, views: Optional[Iterable[str]] = None, now: Optional[date
                       story=p.get("story"), flag=flagged.get((p["post_id"], p.get("story")))) for p in r["posts"]]
         removed = []
         for nid in ix_hit:
-            for pid in sorted(ix_rows.get(nid, ()), key=lambda q: str((posts.get(q) or {}).get("at") or "")):
+            for pid in sorted(ix_rows.get(nid, ()), key=lambda q: (str((posts.get(q) or {}).get("at") or ""), q)):
                 if pid in mine:
                     continue
                 p = posts.get(pid) or {"id": pid}
@@ -813,7 +816,7 @@ def pages(cur: Any, *, views: Optional[Iterable[str]] = None, now: Optional[date
     for i in items:
         i["chain"] = thread.get(i["id"])
     gone = []
-    for nid in sorted(gone_rows, key=lambda n: -(ix_meta.get(n) or {}).get("voices", 0)):
+    for nid in sorted(gone_rows, key=lambda n: (-(ix_meta.get(n) or {}).get("voices", 0), n)):
         gone.append({"id": nid, "title": ix_titles.get(nid), **(ix_meta.get(nid) or {}),
                      "posts": [{**{k: (posts.get(p) or {}).get(k) for k in ("id", "title", "source", "kind", "at", "byline")},
                                 "check": checks.get(p),
@@ -1220,13 +1223,13 @@ def entities(cur: Any, *, now: Optional[datetime] = None, limit: int = 30) -> Di
     out = {}
     for name, days in (("today", 1), ("week", 7)):
         cur.execute(f"""SELECT m.name_key, lower(COALESCE(m.version, '')), (array_agg(m.name ORDER BY m.name))[1],
-                              (array_agg(m.type))[1], count(DISTINCT m.post_id), {voice.count_sql("p.source_id", "s.platform")},
+                              (array_agg(m.type ORDER BY m.type))[1], count(DISTINCT m.post_id), {voice.count_sql("p.source_id", "s.platform")},
                               (array_agg(DISTINCT m.post_id::text))[1:5], (array_agg(m.version ORDER BY m.version))[1]
                          FROM mx_mentions_now m JOIN posts p ON p.id = m.post_id JOIN sources s ON s.id = p.source_id
                         WHERE m.role = 'subject'
                           AND {pairing.post_date_within('p', '%(since)s')}
                         GROUP BY 1, 2 ORDER BY {voice.count_sql("p.source_id", "s.platform")} DESC,
-                                 count(DISTINCT m.post_id) DESC, 1
+                                 count(DISTINCT m.post_id) DESC, 1, 2
                         LIMIT %(limit)s""",
                     {"since": now - timedelta(days=days), "limit": limit})
         rows = cur.fetchall()
