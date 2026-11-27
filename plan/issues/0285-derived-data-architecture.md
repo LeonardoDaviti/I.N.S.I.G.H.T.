@@ -96,6 +96,35 @@ is building the questions, not adding them).
   timed; `--temp` for probes that need temp tables); differences must be named and explained, never waved through.
 - **Budgets are tests;** production is the final check (compare-statements after each deploy).
 
+## Phase 2 design (from the entity-page experiment, 2026-11-28)
+Measured on the copy, the last 66 decision runs (one day):
+- the 20 hot entity pages are rebuilt after every run: 1,320 builds a day, ~55 s each time, 1-4 MB each written
+  (~2.6 GB a day of kept-page writes);
+- what really moved for them: story memberships of their posts in 0-8 runs each (41 in all), new mentions in 0-27
+  minutes each (187 in all); 5 of the 20 (Arch Linux, Brave, GrapheneOS, SUSE Linux, Signal) never changed;
+  so at most ~230 builds were needed, ~80% fewer;
+- one entity page reads **36 tables** (mx_entities 902 reads, mentions, readings, story posts, connections, surges,
+  roundups, addresses, track things, samples, settings, ...).
+Lesson: **dependencies can't be listed by hand.** Today's entity stamp shows what happens when they are: the parts
+that were hard to key became global (story job computed_at, owner marks, samples) and the run id stands in for
+"anything the run wrote", so every page is stale every run.
+
+Design: **read sets, captured, not declared.**
+1. *Keyed accessors.* Reads of the high-churn tables (posts, mentions, readings, story posts, connections, surges,
+   news rows, track places) go through accessor functions that know their keys (`mentions_of(entity_ids)`,
+   `memberships_of(post_ids)`, ...). Each records (input, keys) into the active build's read set. This is also the
+   maintainability win: one place per table that knows how it is read, instead of SQL spread over 30 modules.
+2. *Change log by key.* Statement triggers on those tables append (input, key, seq) to one log (`mx_changes`); the
+   slow tables (settings, guides, sources) log at table level. The existing per-key logs (mx_post_stamps,
+   mx_track_changes, mx_word_days_dirty) fold into it.
+3. *A view row keeps its read set's high-water seq.* Stale iff a logged change after it touches a key it read
+   (one indexed EXISTS). No run ids, no clocks, no global parts; `until` only for what the page shows of the clock.
+4. *Dispatch from the log.* The jobs read the log since their cursor and rebuild the views whose read sets it
+   touches, most opened first; nothing polls a view's full stamp.
+5. *Proof per view:* during migration each view keeps both stamps for a while and the jobs log every disagreement
+   (old says stale, new says fresh -> a missed dependency) before the old one is removed.
+First slice: entity pages (the measured 80%). Second: track pages and briefs (per track x week).
+
 ## Inventory of change mechanisms (code study 2026-11-28)
 | view | mechanism | real inputs (table: key) | time parts |
 |---|---|---|---|

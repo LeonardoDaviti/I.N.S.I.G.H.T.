@@ -173,13 +173,23 @@ def counted_source(source_id: str, author_account: Optional[str], of_account: Ma
     return (of_account.get(author_account) if author_account else None) or source_id
 
 
+_FOLLOWED: Dict[str, Any] = {}   # {"stamp": the database and its sources' row versions, "map": the answer}
+
+
 def followed_accounts(cur: Any) -> Dict[str, str]:
     """Every source's account -> the source following it, as Mark IX reads it (SourceFacts.of_account: its own rule
-    over every source's platform and handle, the first by id)."""
+    over every source's platform and handle, the first by id). Worked out again only when a sources row changed (its
+    row versions: one aggregate over a small table); v10.55: every post loader worked it out anew, 380 times and ~20 s
+    of a full decision run's reading. A copy is returned (callers may keep it)."""
     from insight_core.db.repo_stories import SourceFacts
-    cur.execute("SELECT id, platform, handle_or_url, COALESCE(NULLIF(btrim(settings->>'display_name'), ''), "
-                "handle_or_url) FROM sources")
-    return dict(SourceFacts.of(cur.fetchall(), []).of_account)
+    cur.execute("""SELECT current_database(), count(*), max(xmin::text::bigint),
+                          sum(hashtext(xmin::text || ctid::text)::bigint) FROM sources""")
+    stamp = tuple(cur.fetchone())
+    if _FOLLOWED.get("stamp") != stamp:
+        cur.execute("SELECT id, platform, handle_or_url, COALESCE(NULLIF(btrim(settings->>'display_name'), ''), "
+                    "handle_or_url) FROM sources")
+        _FOLLOWED.update(stamp=stamp, map=dict(SourceFacts.of(cur.fetchall(), []).of_account))
+    return dict(_FOLLOWED["map"])
 
 
 def voice_of(post: Any, policy: Policy) -> str:
