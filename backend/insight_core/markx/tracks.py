@@ -1256,8 +1256,9 @@ def page_inputs(cur: Cursor, folder_id: Optional[Any]) -> Tuple[List[Any], str]:
                           (SELECT md5(string_agg(id::text, ',' ORDER BY id)) FROM sources WHERE NOT enabled)""",
                 {"f": f, "k": ITEM_KIND, "fam": fam})
     strict = [f, topic, *cur.fetchone()]
-    # when the track was placed again is strict too: a page kept from an older placement is never sent (0269)
-    cur.execute("""SELECT (SELECT json_agg(json_build_array(track_id, placed_at) ORDER BY track_id)
+    # when the track's placement last moved is strict too: a page kept from an older placement is never sent (0269);
+    # a placement that changed nothing keeps it (moved_at, 0188)
+    cur.execute("""SELECT (SELECT json_agg(json_build_array(track_id, moved_at) ORDER BY track_id)
                              FROM mx_track_places_state WHERE %(f)s::uuid IS NULL OR track_id = ANY(%(fam)s::uuid[])),
                           -- 0264: a kept track's page reads its kept placement: the worker's changes move it once
                           -- placed again (placed_at above, strict since 0269); a track never kept is placed live: all

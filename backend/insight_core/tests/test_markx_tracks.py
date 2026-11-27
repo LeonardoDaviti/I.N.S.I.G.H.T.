@@ -599,6 +599,31 @@ class KeptPlaces(_Tracks):
         self.assertEqual(sorted(track_feed.track_posts(self.cur, self.folder)),
                          sorted(it["post_id"] for it in live if it["place"] in track_feed.IN_TRACK))
 
+    def test_a_placement_that_changes_nothing_keeps_the_page_stamp(self):
+        """Placed again with nothing moved (a new unanswered item logs a change too), the page's stamp stays: moved_at
+        moves only with a written row or the calibration (0188); a moved row moves it."""
+        a, b = self.post(title="one in"), self.post(title="two in")
+        self.plan()
+        self.judge(a, verdict())
+        self.judge(b, verdict(conf=0.7))
+        self.assertEqual(self.keep(), 1)
+
+        def state():
+            self.cur.execute("""SELECT placed_at > now() - interval '1 minute', moved_at > now() - interval '1 minute'
+                                  FROM mx_track_places_state WHERE track_id = %s""", (self.folder,))
+            return self.cur.fetchone()
+        self.cur.execute("""UPDATE mx_track_places_state SET placed_at = now() - interval '1 hour',
+                                   moved_at = now() - interval '1 hour' WHERE track_id = %s""", (self.folder,))
+        strict = tracks.page_inputs(self.cur, self.folder)[0]
+        self.cur.execute("INSERT INTO mx_track_changes (track_id, owner) VALUES (%s, false)", (self.folder,))
+        self.assertEqual(self.keep(), 1, "placed again")
+        self.assertEqual(state(), (True, False), "placed now; nothing moved: moved_at stays")
+        self.assertEqual(tracks.page_inputs(self.cur, self.folder)[0], strict, "the page's stamp stays")
+        self.label(b, "out")                                # a real change: the next placement moves it
+        self.keep()
+        self.assertEqual(state(), (True, True))
+        self.assertNotEqual(tracks.page_inputs(self.cur, self.folder)[0], strict)
+
     def test_the_workers_changes_read_the_kept_placement_the_owners_live(self):
         """A blind check's answers leave the kept placement read until the refresh places the track again once
         REFRESH_GAP old; the owner's label is read live at once (0264)."""

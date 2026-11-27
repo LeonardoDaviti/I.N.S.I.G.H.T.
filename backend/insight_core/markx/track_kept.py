@@ -201,10 +201,15 @@ def refresh(cur: Cursor, *, gap: float = REFRESH_GAP) -> Optional[int]:
         again.add(tid)
         got = tracks.placed(cur, t, shown=False)
         items = got["items"]
-        write_places(cur, tid, items)
-        cur.execute("""INSERT INTO mx_track_places_state (track_id, calibration, placed_at) VALUES (%s, %s::json, now())
-                       ON CONFLICT (track_id) DO UPDATE SET calibration = EXCLUDED.calibration, placed_at = now()""",
-                    (tid, json.dumps(got["calibration"])))
+        wrote = write_places(cur, tid, items)
+        # moved_at (0188): only a placement that changed a row or the calibration moves the track page's stamp
+        cur.execute("""INSERT INTO mx_track_places_state (track_id, calibration, placed_at, moved_at)
+                       VALUES (%s, %s::json, now(), now())
+                       ON CONFLICT (track_id) DO UPDATE SET calibration = EXCLUDED.calibration, placed_at = now(),
+                              moved_at = CASE WHEN %s OR mx_track_places_state.calibration::text
+                                                         IS DISTINCT FROM EXCLUDED.calibration::text
+                                              THEN now() ELSE mx_track_places_state.moved_at END""",
+                    (tid, json.dumps(got["calibration"]), bool(wrote["deleted"] or wrote["written"])))
         if taken.get(tid):
             cur.execute("DELETE FROM mx_track_changes WHERE id = ANY(%s)", (taken[tid],))
         placed_n += 1
