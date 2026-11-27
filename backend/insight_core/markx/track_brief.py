@@ -146,7 +146,7 @@ def plan(cur: Any, *, now: Optional[datetime] = None, **_kw: Any) -> int:
         kinds = TT._kinds(cur, tid)
         cur.execute("""SELECT DISTINCT ON (a.week) a.week, a.thing_ids::text[], a.created_at, k.status
                          FROM mx_track_brief_asks a JOIN mx_tasks k ON k.id = a.task_id
-                        WHERE a.track_id = %s ORDER BY a.week, a.created_at DESC""", (tid,))
+                        WHERE a.track_id = %s ORDER BY a.week, a.created_at DESC, a.task_id DESC""", (tid,))
         last = {w: (ids, at, st) for w, ids, at, st in cur.fetchall()}
         this = monday(now)
         # v10.42: the track's rows and reports read once, each week cut from them (was: all of them read again for
@@ -185,7 +185,7 @@ def plan_subject(cur: Any, t: Dict[str, Any], *, now: datetime, period: str) -> 
     from insight_core.markx import schemas
     schemas.ensure_guides(cur)
     cur.execute("""SELECT a.created_at, k.status FROM mx_track_brief_asks a JOIN mx_tasks k ON k.id = a.task_id
-                    WHERE a.track_id = %s ORDER BY a.created_at DESC LIMIT 1""", (t["folder_id"],))
+                    WHERE a.track_id = %s ORDER BY a.created_at DESC, a.task_id DESC LIMIT 1""", (t["folder_id"],))
     was = cur.fetchone()
     if was is not None and (was[1] in ("open", "leased") or now - was[0] < BRIEF_EVERY):
         return 0
@@ -507,28 +507,51 @@ def inputs(cur: Any, folder_id: Any, week: date, *, now: Optional[datetime] = No
     """What a week's issue reads (kept_pages' stamp): the track, its schema, whether the week is closed, the week's
     reports and the things they report (their state), the merges, the week's brief answers; the loose part: the
     track's placements (its "also" posts: tracks.page_inputs' loose part, or `loose` when read already)."""
+    return inputs_weeks(cur, folder_id, [week], now=now, loose=loose)[week]
+
+
+def inputs_weeks(cur: Any, folder_id: Any, weeks: Sequence[date], *, now: Optional[datetime] = None,
+                 loose: Optional[str] = None) -> Dict[date, Any]:
+    """`inputs` of several weeks of one track in three reads, whatever the number of weeks (the jobs process's look
+    reads every closed week each POLL: a read a week was 11.6% of insight-db's time, v10.55): the reports are grouped
+    by their post's UTC Monday, each group read as `inputs` reads one week (a week with none: [0, null, null])."""
     from insight_core.markx import kept_pages, tracks
     now = now or datetime.now(timezone.utc)
     tid = str(folder_id)
-    start, end = bounds(week)
-    cur.execute(f"""SELECT (SELECT json_build_array(f.name, t.description, t.version) FROM mx_tracks t
+    weeks = list(weeks)
+    cur.execute("""SELECT (SELECT json_build_array(f.name, t.description, t.version) FROM mx_tracks t
                               JOIN folders f ON f.id = t.folder_id WHERE t.folder_id = %(t)s::uuid),
                            (SELECT max(version) FROM mx_track_schemas WHERE track_id = %(t)s::uuid),
-                           (SELECT json_build_array(count(*), max(r.created_at),
-                                                    md5(string_agg(concat_ws(':', x.id, x.status, x.updated_at), ','
-                                                                   ORDER BY x.id)))
-                              FROM mx_track_thing_reports r JOIN mx_track_things x ON x.id = r.thing_id
-                              JOIN posts p ON p.id = r.post_id
-                             WHERE x.track_id = %(t)s::uuid AND {TT.post_date()} >= %(s)s AND {TT.post_date()} < %(e)s
-                               AND p.filtered_by IS NULL),   -- v10.44: a post hidden leaves the issue
                            (SELECT md5(string_agg(concat_ws(':', id, status, merged_into, updated_at), ',' ORDER BY id))
-                              FROM mx_track_things WHERE track_id = %(t)s::uuid AND status = 'merged'),
-                           (SELECT json_build_array(count(*), max(c.created_at)) FROM mx_track_brief_asks a
-                              JOIN mx_calls c ON c.task_id = a.task_id
-                             WHERE a.track_id = %(t)s::uuid AND a.week = %(w)s)""",
-                {"t": tid, "s": start, "e": end, "w": week})
-    strict = [tid, week.isoformat(), TT.on(), now >= end, *cur.fetchone()]
-    return kept_pages.Inputs(strict, tracks.page_inputs(cur, tid)[1] if loose is None else loose)
+                              FROM mx_track_things WHERE track_id = %(t)s::uuid AND status = 'merged')""", {"t": tid})
+    track, schema, merged = cur.fetchone()
+    reports: Dict[date, Any] = {}
+    asks: Dict[date, Any] = {}
+    if weeks:
+        pd = TT.post_date()
+        cur.execute(f"""SELECT w, json_build_array(count(*), max(created_at),
+                                                   md5(string_agg(concat_ws(':', id, status, updated_at), ','
+                                                                  ORDER BY id)))
+                          FROM (SELECT (date_trunc('week', ({pd}) AT TIME ZONE 'UTC'))::date AS w, r.created_at,
+                                       x.id, x.status, x.updated_at
+                                  FROM mx_track_thing_reports r JOIN mx_track_things x ON x.id = r.thing_id
+                                  JOIN posts p ON p.id = r.post_id
+                                 WHERE x.track_id = %(t)s::uuid AND {pd} >= %(s)s AND {pd} < %(e)s
+                                   AND p.filtered_by IS NULL) g   -- v10.44: a post hidden leaves the issue
+                         WHERE w = ANY(%(ws)s::date[])
+                         GROUP BY w""",
+                    {"t": tid, "s": bounds(min(weeks))[0], "e": bounds(max(weeks))[1], "ws": weeks})
+        reports = dict(cur.fetchall())
+        cur.execute("""SELECT a.week, json_build_array(count(*), max(c.created_at)) FROM mx_track_brief_asks a
+                         JOIN mx_calls c ON c.task_id = a.task_id
+                        WHERE a.track_id = %(t)s::uuid AND a.week = ANY(%(ws)s::date[])
+                        GROUP BY a.week""", {"t": tid, "ws": weeks})
+        asks = dict(cur.fetchall())
+    if loose is None:
+        loose = tracks.page_inputs(cur, tid)[1]
+    return {w: kept_pages.Inputs([tid, w.isoformat(), TT.on(), now >= bounds(w)[1], track, schema,
+                                  reports.get(w, [0, None, None]), merged, asks.get(w, [0, None])], loose)
+            for w in weeks}
 
 
 def kept_issue(cur: Any, folder_id: Any, week: date, *, now: Optional[datetime] = None) -> bytes:
@@ -554,8 +577,9 @@ def due(cur: Any, now: datetime) -> List[Tuple[str, date, str, Any]]:
         if not weeks:
             continue
         loose = tracks.page_inputs(cur, tid)[1]
+        many = inputs_weeks(cur, tid, weeks, now=now, loose=loose)
         for w in weeks:
-            got = inputs(cur, tid, w, now=now, loose=loose)
+            got = many[w]
             st = kept_pages.stamp(PAGE, _key(tid, w), got.strict)
             if not kept_pages.has(cur, PAGE, _key(tid, w), kept_pages.NO_RUN, st, loose=got.loose):
                 out.append((tid, w, st, got.loose))

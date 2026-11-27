@@ -909,8 +909,8 @@ def due(states: Dict[str, Dict[str, Any]], now: datetime, *, settle: float = SET
     if not markx:
         if slice_due:
             return "stories"
-        return next((v.job for v in KEPT_VIEWS if not v.markx and v.job in kept_missing
-                     and _kept_may(v, states.get(v.job) or {}, now, gap)), None)
+        return next((v.job for v in KEPT_VIEWS if not v.markx
+                     and _kept_may(v, states.get(v.job) or {}, now, gap) and v.job in kept_missing), None)
     p = states.get("plan") or {}
     if plan_every is not None and states["candidates"]["stage"] is None and not held(p, now, gap) and (
             p.get("started_at") is None or (now - p["started_at"]).total_seconds() >= plan_every):
@@ -957,7 +957,7 @@ def due(states: Dict[str, Dict[str, Any]], now: datetime, *, settle: float = SET
         return "discussions"
     if c["stage"] is None:
         for v in KEPT_VIEWS:
-            if v.job in kept_missing and _kept_may(v, states.get(v.job) or {}, now, gap):
+            if _kept_may(v, states.get(v.job) or {}, now, gap) and v.job in kept_missing:
                 return v.job
     if candidates:
         return "candidates"
@@ -997,10 +997,9 @@ def _kept_may(view: KeptView, s: Dict[str, Any], now: datetime, gap: float, *, a
 def kept_due(states: Dict[str, Dict[str, Any]], missing: Iterable[str], now: datetime, gap: float = GAP, *,
              after_run: bool = False, markx: bool = True) -> List[str]:
     """The kept views to build now, in KEPT_VIEWS' order: missing and let start (`_kept_may`); with Mark X off, only
-    the reader's."""
-    missing = set(missing)
+    the reader's. `missing` is asked only of the views let start (a `Missing` reads only those)."""
     return [v.job for v in KEPT_VIEWS if (markx or not v.markx)
-            and v.job in missing and _kept_may(v, states.get(v.job) or {}, now, gap, after_run=after_run)]
+            and _kept_may(v, states.get(v.job) or {}, now, gap, after_run=after_run) and v.job in missing]
 
 
 def stale(states: Dict[str, Dict[str, Any]], now: datetime, *, after: float = HARD_LIMIT + STALE_MARGIN) -> List[str]:
@@ -1040,6 +1039,35 @@ def _job_main(db_url: str, *names: str) -> None:
         getattr(Jobs(db_url, measure=True), job)()
 
 
+class Missing:
+    """The kept views not kept for their inputs now, told when asked (`job in missing`) and remembered for the look:
+    a view is asked only once `due`, `kept_due` or the after-deploy look reach it and it may start (`_kept_may` is
+    asked first), so a look that runs another job, or a view running, resting between runs or in backoff, reads
+    nothing (v10.55: every view asked every POLL was the largest share of insight-db's time). A view that can't be
+    told is not missing; with Mark X off, only the reader's are asked. Each ask is a transaction of its own."""
+
+    def __init__(self, db_url: str, now: datetime, markx: bool = True) -> None:
+        self.db_url, self.now, self.markx = db_url, now, markx
+        self.told: Dict[str, bool] = {}
+
+    def __contains__(self, job: object) -> bool:
+        if job not in self.told:
+            self.told[str(job)] = self._ask(str(job))
+        return self.told[str(job)]
+
+    def _ask(self, job: str) -> bool:
+        view = next((v for v in KEPT_VIEWS if v.job == job), None)
+        if view is None or (view.markx and not self.markx):
+            return False
+        from insight_core.db import database
+        try:
+            with database.transaction(self.db_url) as cur:
+                return bool(view.missing(cur, self.now))
+        except Exception:
+            log.exception("Mark X jobs: could not tell whether the %s view is kept", job)
+            return False
+
+
 class Runner:
     """insight-ingestion's Mark X loop: every POLL seconds, the job that is due, in a process of its own (or inline:
     `spawn=False`, the tests and the real-data check). Only when INSIGHT_MARKX is on; never raises."""
@@ -1064,24 +1092,8 @@ class Runner:
             cur.execute("SELECT now()")
             self._db_now = cur.fetchone()[0]
             self._ix = mark_ix(cur)   # the rebuild's slices run with Mark X off too
-            self._kept_missing = self._missing(cur, self._db_now, markx)
+            self._kept_missing = Missing(self.db_url, self._db_now, markx)
             return state(cur)
-
-    @staticmethod
-    def _missing(cur: Any, now: datetime, markx: bool = True) -> List[str]:
-        """The kept views not kept for their inputs now (a view that can't be told is not listed); with Mark X off,
-        the reader's only."""
-        out = []
-        for v in KEPT_VIEWS:
-            if v.markx and not markx:
-                continue
-            try:
-                with cur.connection.transaction():
-                    if v.missing(cur, now):
-                        out.append(v.job)
-            except Exception:
-                log.exception("Mark X jobs: could not tell whether the %s view is kept", v.job)
-        return out
 
     def recover(self) -> None:
         """At the runner's start: a run a restart ended mid-way gets its end recorded and is wanted again (not a
@@ -1153,8 +1165,9 @@ class Runner:
                 self._told = told
             if self.fresh and markx:   # after a start (a deploy), the pages readers open first, before any job
                 self.fresh = False
-                first = [v.job for v in KEPT_VIEWS if v.after_deploy and v.job in self._kept_missing
-                         and _kept_may(v, states.get(v.job) or {}, self._db_now, self.gap, after_run=True)]
+                first = [v.job for v in KEPT_VIEWS if v.after_deploy
+                         and _kept_may(v, states.get(v.job) or {}, self._db_now, self.gap, after_run=True)
+                         and v.job in self._kept_missing]
                 if first:
                     log.info("Mark X jobs: after a start, the kept views %s first", "+".join(first))
                     self._run(*first)
