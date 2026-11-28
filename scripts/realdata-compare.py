@@ -151,6 +151,8 @@ def main() -> None:
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--db", default=os.environ.get("REALDATA_DB", "insight_srv1127_check_a"))
     ap.add_argument("--ignore", action="append", default=[])
+    ap.add_argument("--head-only", action="store_true", help="run only the working tree (a profile, a measurement)")
+    ap.add_argument("--only", help="run only this ref ('.' the working tree): a profile of deployed code")
     ap.add_argument("--save", type=Path, help="keep each side's first output here (base.json, head.json)")
     ap.add_argument("--temp", action="store_true", help="the probe may make temp tables (the read-and-temp role)")
     a = ap.parse_args()
@@ -159,11 +161,24 @@ def main() -> None:
     image = os.environ.get("IMAGE", "insight-backend:latest")
     ignore = set(a.ignore)
     with tempfile.TemporaryDirectory() as tmp:
-        base_code = tree(a.base, Path(tmp) / "base")
+        base_code = None if (a.head_only or a.only) else tree(a.base, Path(tmp) / "base")
         sides = {}
-        for side, code in (("base " + a.base, base_code), ("head (working tree)", tree(".", Path(tmp)))):
+        if a.only:
+            a.head_only = True
+            todo = [(f"only {a.only}", tree(a.only, Path(tmp) / "only"))]
+        else:
+            todo = ([("base " + a.base, base_code)] if not a.head_only else []) + \
+                [("head (working tree)", tree(".", Path(tmp)))]
+        for side, code in todo:
             sides[side] = report(side, [run_side(code, a.probe.resolve(), url, net, image) for _ in range(a.runs)],
                                  ignore)
+    if a.head_only:
+        (_head, h_out), = sides.items()
+        if a.save:
+            a.save.mkdir(parents=True, exist_ok=True)
+            (a.save / "head.json").write_text(json.dumps(h_out, sort_keys=True, default=str))
+        print(json.dumps(h_out, default=str)[:20000])
+        return
     (base, b_out), (head, h_out) = sides.items()
     if a.save:
         a.save.mkdir(parents=True, exist_ok=True)

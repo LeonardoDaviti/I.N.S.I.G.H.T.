@@ -1170,8 +1170,27 @@ def same_pairs(kind: Dict[str, Any], things: Sequence[Dict[str, Any]], rs: Dict[
     out = []
     ids = sorted(names)
     lead = ids if only is None else sorted(set(ids) & set(only))
+    # a pair scores only when its rows share a rare word or a named entity (the link part counts only with a shared
+    # word; practices: an entity only), so each row's candidates are read from those two inverted indexes, not every
+    # row (v10.55: every changed row against every row, 32M comparisons and ~40 s a plan pass on the copy); the same
+    # pairs and scores, sorted in the same total order below
+    practice = kind["kind"] == PRACTICE_KIND
+    by_word: Dict[str, List[str]] = defaultdict(list)
+    by_ent: Dict[str, List[str]] = defaultdict(list)
+    for t in ids:
+        if not practice:
+            for w in words[t]:
+                by_word[w].append(t)
+        for e in named[t]:
+            by_ent[e].append(t)
     for x0 in lead:
-        for y0 in ids:
+        near: Set[str] = set()
+        for e in named[x0]:
+            near.update(by_ent[e])
+        if not practice:
+            for w in words[x0]:
+                near.update(by_word[w])
+        for y0 in sorted(near):
             if y0 == x0 or (y0 < x0 and (only is None or y0 in only)):
                 continue   # each pair once: (a, b) with a < b, a pair of two `only` rows from its smaller one
             x, y = min(x0, y0), max(x0, y0)
