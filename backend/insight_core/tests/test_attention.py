@@ -104,6 +104,20 @@ class MarkX(unittest.TestCase):
         self.assertEqual(keys(later, "act"), ["failed:read", "queue"])
         self.assertEqual(later["items"][0]["title"], "Mark X read (read-v2): 15 new failed tasks")
 
+    def test_a_job_failing_twice_in_a_row_is_counted_with_its_error_and_its_last_good_run(self):
+        """0286: the story job failed 4 days with only "its log says why"; now its error and since when are shown."""
+        error = "DeadlockDetected: deadlock detected (at db/repo_stories.py:424 mark_boilerplate)"
+        jobs = {"stories": {"failures": 6, "retry_at": (NOW + 3 * H).isoformat(),
+                            "last": {"ok": False, "error": error, "ok_at": (NOW - 4 * 24 * H).isoformat()}},
+                "news": {"failures": 1, "last": {"ok": False, "error": "once"}},
+                "decide": {"failures": 0, "last": {"ok": True}}}
+        answer = A.build([], now=NOW, markx={"queue": {}, "guides": {}, "answers_day": 0, "jobs": jobs})
+        self.assertEqual(keys(answer, "act"), ["job:stories"])   # one failure is a blip, not news
+        item = answer["items"][0]
+        self.assertEqual(item["title"], "Mark X's stories job has failed 6 runs in a row")
+        self.assertEqual(item["detail"], f"last good run 4 days ago; error: {error}; next try at 15:00 UTC")
+        self.assertEqual(item["since"], (NOW - 4 * 24 * H).isoformat())
+
 
 class Database(unittest.TestCase):
     def test_size_and_the_weeks_costliest_statements_against_the_week_before(self):

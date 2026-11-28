@@ -459,6 +459,34 @@ class TheRunner(_Api):
         self.assertEqual(last["rebuild"], {"rebuild": "in progress", "phase": "stories", "done": 1000, "total": 49384})
         self.assertTrue(jobs.readers("stories"))                       # not a Mark X run (markx.ix_unchanged)
 
+    def test_a_failed_story_run_keeps_its_error_and_its_last_good_run(self):
+        """0286: the story job's row said only "its log says why" for 4 days; it keeps the error that ended the run
+        (utils/failure.py) and the end of its last good run, carried through the failures."""
+        from insight_core.services import stories_service
+        self.decide_row(started=5)
+        self.stories_setting({"rules": "older rules"})                  # a rebuild due: the job runs unwanted
+
+        def fails(svc, full=False):
+            try:
+                {}["a missing key"]
+            except KeyError as exc:
+                svc.last_error = stories_service.failure_text(exc)
+            return None
+
+        with self.slices():
+            self.assertEqual(self.runner().tick(), "stories")
+        ok_at = jobs.state(self.cur)["stories"]["last"]["ok_at"]
+        self.cur.execute("UPDATE mx_jobs SET finished_at = now() - make_interval(secs => %s) WHERE job = 'stories'",
+                         (jobs.STORIES_GAP + 1,))
+        with mock.patch.object(stories_service.StoriesService, "recompute_safely", fails):
+            self.assertEqual(self.runner().tick(), "stories")
+        s = jobs.state(self.cur)["stories"]
+        self.assertEqual(s["failures"], 1)
+        self.assertFalse(s["last"]["ok"])
+        self.assertRegex(s["last"]["error"],
+                         r"^KeyError: 'a missing key' \(at tests/test_markx_jobs\.py:\d+ fails\)$")
+        self.assertEqual(s["last"]["ok_at"], ok_at, "the last good run, carried")
+
     def test_a_wanted_story_job_runs_here_then_the_originals(self):
         """A fetch that saved posts wants the story job; this loop runs it, then the originals and scouts at most every
         ORIGINALS_GAP; a yielded run is wanted again STORIES_GAP after; an unwanted slice asks no originals (0216)."""
@@ -960,7 +988,9 @@ class ADeadRun(_Api):
     def test_a_run_that_recorded_its_end_keeps_its_record(self):
         jobs.Jobs(db_url())._finish("decide", {"ok": True, "seconds": 1.0})
         self.exit_with(1)
-        self.assertEqual(jobs.state(self.cur)["decide"]["last"], {"ok": True, "seconds": 1.0})
+        last = jobs.state(self.cur)["decide"]["last"]
+        self.assertEqual({k: v for k, v in last.items() if k != "ok_at"}, {"ok": True, "seconds": 1.0})
+        self.assertIn("ok_at", last)   # a good run's end (0286)
 
     def test_stale_is_a_stage_older_than_any_run_can_live(self):
         old = {"stage": "candidates", "stage_at": T0 - timedelta(seconds=jobs.HARD_LIMIT + jobs.STALE_MARGIN + 1)}

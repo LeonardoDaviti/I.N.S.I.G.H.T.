@@ -17,7 +17,8 @@ Rules (none tuned on one site; each is a signal 0280 G names):
 - a page watch whose listing lands at another page (health's `lands_at`): act;
 - a host answering "blocked" or "rate limited" (401/403/429/451) to any source within the week: act, per host;
 - Mark X: new failed tasks per kind (and its guide) within the week: act; an open queue larger than a day's
-  answers: act;
+  answers: act; a job failing JOB_FAILS runs in a row: act, with its error, its last good run and its next try (0286:
+  the story job failed 4 days unseen); a story rules' regroup failing behind a working job: act, with its error;
 - the database's size and its slowest statements, this week against the week before: info.
 """
 from __future__ import annotations
@@ -38,6 +39,7 @@ WEEK = timedelta(days=7)
 KEEP_DAYS = 15                            # daily snapshots kept: this week and the week before
 PLATFORM_MIN = 3                          # a kind with fewer sources is no platform (one dead source is a source)
 PLATFORM_QUIET_GAPS = 3                   # as health's stalled: 3 of the busiest source's gaps is rarely chance
+JOB_FAILS = 2                             # owner 2026-11-28: a job failing twice in a row is shown
 BLOCKED_STATUSES = (401, 403, 429, 451)
 STATEMENTS_KEPT = 200                     # each day's statement snapshot: the costliest so far
 STATEMENTS_SHOWN = 5
@@ -223,6 +225,22 @@ def _markx_items(markx: Optional[Mapping[str, Any]], snapshots: List[Mapping[str
             items.append({"key": f"failed:{kind}", "kind": "failed_tasks", "level": "watch",
                           "title": f"Mark X {kind}{guide}: {failed} failed tasks",
                           "detail": f"{failed / (failed + answered):.1%} of its tasks; new ones are counted from tomorrow"})
+    for job, s in sorted((markx.get("jobs") or {}).items()):
+        failures = int(s.get("failures") or 0)
+        last = s.get("last") or {}
+        if last.get("redo_error"):   # the job works; a rule change's regroup behind it does not (0286)
+            items.append({"key": f"redo:{job}", "kind": "job", "level": "act",
+                          "title": f"Mark X's {job} job: the story rules' regroup fails (new posts are still grouped)",
+                          "detail": f"error: {last['redo_error']}"})
+        if failures < JOB_FAILS:
+            continue
+        ok_at, retry = _at(last.get("ok_at")), _at(s.get("retry_at"))
+        since = f"last good run {_span(now - ok_at)} ago" if ok_at else "no good run recorded"
+        items.append({"key": f"job:{job}", "kind": "job", "level": "act",
+                      "title": f"Mark X's {job} job has failed {failures} runs in a row",
+                      "detail": f"{since}; error: {last.get('error') or 'none recorded'}"
+                                + (f"; next try at {retry.strftime('%H:%M')} UTC" if retry else ""),
+                      **({"since": _iso(ok_at)} if ok_at else {})})
     open_tasks = sum(int(c.get("open") or 0) + int(c.get("leased") or 0) for c in queue.values())
     day = markx.get("answers_day")
     if day is not None and open_tasks > int(day):
@@ -323,15 +341,16 @@ def read_signals(db_url: str, ops: Any) -> Dict[str, Any]:
     rows = ops.get_source_health()["rows"]
     markx = database = None
     try:
-        from insight_core.markx import api as markx_api, kept_counts, repo as mx_repo
+        from insight_core.markx import api as markx_api, jobs as mx_jobs, kept_counts, repo as mx_repo
         if markx_api.enabled():
             with db.connection(db_url) as conn, conn.cursor() as cur:
                 queue = kept_counts.queue_counts(cur)
                 run = mx_repo.last_run(cur) or {}
                 cur.execute("SELECT count(*) FROM mx_calls WHERE created_at >= now() - interval '1 day'")
                 day = int(cur.fetchone()[0])
+                job_states = mx_jobs.view(cur)
             guides = ((run.get("config") or {}).get("guides") or {}) if isinstance(run, dict) else {}
-            markx = {"queue": queue, "guides": guides, "answers_day": day}
+            markx = {"queue": queue, "guides": guides, "answers_day": day, "jobs": job_states}
     except Exception:  # noqa: BLE001
         logger.exception("Attention: could not read Mark X's queue")
     try:

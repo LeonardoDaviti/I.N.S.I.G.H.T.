@@ -25,6 +25,7 @@ import { searchHref } from '../lib/search';
 import { loadAhead } from '../lib/loadAhead';
 import { useMarkxState } from '../hooks/useMarkxOn';
 import { isTopicTrack, useTrackCounts } from '../hooks/useTrackCounts';
+import { StoriesStopped } from '../components/sources/NeedsAttention';
 
 /**
  * How many posts arrived since the feed was loaded, from the scope's unread count. The baseline follows the
@@ -295,6 +296,7 @@ function Reader({ scope }: { scope: string }) {
               ) : null}
               {viewPending ? <LoadingState label="Loading" rows={6} /> : readerView === 'news' ? (
                 <Suspense fallback={<LoadingState label="Loading News" rows={6} />}>
+                  <StoriesStopped />
                   {newsSince ? <SinceLooked /> : <NewsList scope={scope} unread={newsUnread} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} onUnreadDelta={newPosts.onUnreadDelta} />}
                 </Suspense>
               ) : readerView === 'topic' ? (

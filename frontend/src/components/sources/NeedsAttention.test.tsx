@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import NeedsAttention, { AttentionLine } from './NeedsAttention';
+import NeedsAttention, { AttentionLine, StoriesStopped } from './NeedsAttention';
 import { makeFakeApi } from '../../test/fakeApi';
 import { renderWithProviders } from '../../test/render';
 import type { AttentionResponse } from '../../services/api';
@@ -52,5 +52,21 @@ describe('Needs attention', () => {
   it('says when it cannot be read', async () => {
     setup(new Error('500'));
     expect(await screen.findByText('Could not read what needs attention.')).toBeInTheDocument();
+  });
+
+  it('says on News when new posts stopped being grouped, with why, and nothing while the story job works', async () => {
+    const since = new Date(Date.now() - 4 * 24 * 3600_000).toISOString();
+    const failing: AttentionResponse = { ...answer, items: [...answer.items, {
+      key: 'job:stories', kind: 'job', level: 'act', title: "Mark X's stories job has failed 6 runs in a row",
+      detail: 'last good run 4 days ago; error: DeadlockDetected: deadlock detected', since }] };
+    const getAttention = vi.fn().mockResolvedValue(failing);
+    const { unmount } = renderWithProviders(<StoriesStopped />, { api: makeFakeApi({ getAttention }) });
+    const banner = await screen.findByRole('status');
+    expect(banner).toHaveTextContent(/New posts are not being grouped into stories \(last grouped .+\)\./);
+    expect(banner).toHaveTextContent('error: DeadlockDetected: deadlock detected');
+    unmount();
+    renderWithProviders(<StoriesStopped />, { api: makeFakeApi({ getAttention: vi.fn().mockResolvedValue(answer) }) });
+    await screen.findByText((_, el) => el?.tagName === 'BODY');
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });

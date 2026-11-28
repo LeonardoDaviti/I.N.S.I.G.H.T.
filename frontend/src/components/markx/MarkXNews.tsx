@@ -17,6 +17,7 @@ import { FoldedPosts, FoldHeader } from './MarkXFolds';
 import { CameTrue, eventWords, LineRole, SourcesDiffer } from './MarkXBuilt';
 import type { BuiltLine, BuiltRow } from './MarkXBuilt';
 import { RowChain } from './MarkXChain';
+import { StoriesStopped } from '../sources/NeedsAttention';
 import { bylineText } from '../../lib/byline';
 
 const TAG_ORDER: MarkxTag[] = ['NEW', 'MERGED', 'SPLIT', 'CHANGED', 'SAME'];
@@ -244,6 +245,7 @@ export default function MarkXNews() {
 
   return (
     <div>
+      <StoriesStopped />
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <p className="min-w-0 text-[0.8125rem] tabular-nums leading-5 text-fg-2">
           {news.run ? (

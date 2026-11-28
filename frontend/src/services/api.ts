@@ -739,7 +739,7 @@ export interface BackgroundWorkResponse extends Envelope {
  *  is the `act` items; `watch` and `info` are listed only. */
 export interface AttentionItem {
   key: string;
-  kind: 'source' | 'silent' | 'moved' | 'platform' | 'blocked' | 'failed_tasks' | 'queue' | 'db_size' | 'statement';
+  kind: 'source' | 'silent' | 'moved' | 'platform' | 'blocked' | 'failed_tasks' | 'queue' | 'job' | 'db_size' | 'statement';
   level: 'act' | 'watch' | 'info';
   title: string;
   detail: string;

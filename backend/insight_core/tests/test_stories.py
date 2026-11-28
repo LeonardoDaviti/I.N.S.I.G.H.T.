@@ -520,6 +520,71 @@ class StoryJobTests(unittest.TestCase):
         self.cur.execute("SELECT count(*) FROM story_queue WHERE key IN (%s, %s)", ("post:" + late, "redo:" + late))
         self.assertEqual(self.cur.fetchone()[0], 0, "the post saved meanwhile is regrouped too")
 
+    def test_a_link_too_long_to_index_is_left_out_and_its_post_still_read(self):
+        """0286: a newsletter's 2,712-byte tracking link (random, so not compressed) failed post_links' index and with
+        it every links batch, so the story job stopped at its first step for 4 days (2026-11-24). It is left out; the
+        post's other links and its refs are read, and the posts after it too."""
+        import secrets
+        source = self._source("Newsletter")
+        tracking = "https://ablink.newsletter-" + self.mark + ".test/ss/c/" + secrets.token_urlsafe(2100)
+        self.assertGreater(len(tracking.encode()), 2704)
+        page = f"https://news-{self.mark}.test/2026/11/the-story"
+        long_post, _ = self._post(source, site="letter", html=f'<p><a href="{tracking}">read</a> {self._link(page)}</p>')
+        after, _ = self._post(source, site="letter-2", html=self._link(page))
+        with self.assertLogs("insight_core.db.repo_stories", "WARNING") as logs:
+            while StoriesRepository().fill_missing_links(self.cur):
+                pass
+        self.assertIn("left out", "\n".join(logs.output))
+        self.cur.execute("SELECT post_id::text, target_url FROM post_links WHERE post_id = ANY(%s::uuid[]) ORDER BY 1, 2",
+                         ([long_post, after],))
+        self.assertEqual(sorted(self.cur.fetchall()), sorted([(long_post, page), (after, page)]))
+        self.cur.execute("SELECT count(*) FROM posts WHERE id = ANY(%s::uuid[]) AND links_scanned_at IS NULL",
+                         ([long_post, after],))
+        self.assertEqual(self.cur.fetchone()[0], 0, "both read")
+
+    def test_a_post_whose_links_fail_is_its_own_failure(self):
+        """0286: any other failure of one post's links leaves that post's links unread (logged); the batch goes on."""
+        from insight_core.db import repo_stories
+        source = self._source("Odd")
+        page = f"https://odd-{self.mark}.test/a-page"
+        bad, _ = self._post(source, site="bad", html=self._link(page))
+        good, _ = self._post(source, site="good", html=self._link(page))
+        real = repo_stories.extract_links
+
+        def extract(html, url, kind, content=None):
+            if url and "bad-" in url:
+                raise ValueError("a link this reader can't read")
+            return real(html, url, kind, content)
+
+        with mock.patch.object(repo_stories, "extract_links", extract), \
+                self.assertLogs("insight_core.db.repo_stories", "ERROR") as logs:
+            while StoriesRepository().fill_missing_links(self.cur):
+                pass
+        self.assertIn(f"Post {bad}: its links could not be read", "\n".join(logs.output))
+        self.cur.execute("SELECT post_id::text FROM post_links WHERE post_id = ANY(%s::uuid[])", ([bad, good],))
+        self.assertEqual([r[0] for r in self.cur.fetchall()], [good])
+
+    def test_new_posts_are_grouped_before_a_rule_change_begins(self):
+        """0286: v10.47's rule change failed its first step for 4 days and every new post waited behind it. The
+        queue's posts are grouped first (by the rules now); the change's own steps follow once the queue is empty."""
+        self._launch()
+        self._set(rules="older rules")
+        title = f"Two sources on one thing {self.mark}"
+        a, _ = self._post(self.anthropic, site="a-new", hours_ago=0.5, title=title, content=LONG,
+                          content_hash="new-" + self.mark)
+        b, _ = self._post(self.channel, site="b-new", hours_ago=0.4, title=title, content=LONG,
+                          content_hash="new-" + self.mark)
+        while StoriesRepository().fill_missing_links(self.cur):
+            pass
+        totals = Counter()
+        self.assertTrue(self.service.advance(self.cur, totals))
+        self.assertIsNone(self._rebuild(), "the rule change has not begun")
+        self.assertEqual(totals["batches"], 1)
+        self.assertIsNotNone(self._story_of(a))
+        self.assertEqual(self._story_of(a)[0], self._story_of(b)[0], "the new posts are one story already")
+        self.assertTrue(self.service.advance(self.cur, Counter()))
+        self.assertEqual(self._rebuild()["phase"], "keys", "then it begins")
+
     # ---- a rule change redoes what its parts need (0216) ------------------------------------------
 
     def _set(self, **value):
@@ -983,6 +1048,24 @@ class KilledJobTests(unittest.TestCase):
         StoriesService(db_url()).recompute()   # the next run: the rule change's rebuild, as the killed one would have
         self.assertEqual(self._setting()[0]["rules"], rules_stamp())
         self.assertNotIn("rebuild", self._setting()[0], "done")
+
+    def test_a_failing_rule_change_step_is_kept_and_the_job_still_works(self):
+        """0286: a rule change's own step that fails is the run's `redo_error`; the run is no failure (the batches
+        before it stand, the job is not backed off) and the next run tries the step again."""
+        def fails(*_a, **_k):
+            raise RuntimeError("the regroup's first write failed")
+
+        service = StoriesService(db_url())
+        with mock.patch.object(StoriesService, "_begin_redo", fails), \
+                self.assertLogs("insight_core.services.stories_service", "ERROR") as logs:
+            out = service.recompute_safely()
+        self.assertIn("a rule change's step failed; new posts are still grouped", "\n".join(logs.output))
+        self.assertIsNotNone(out, "no failure: the job goes on")
+        self.assertIsNone(service.last_error)
+        self.assertRegex(out["redo_error"], r"^RuntimeError: the regroup's first write failed \(at tests/test_stories\.py:\d+ fails\)$")
+        self.assertEqual(self._setting()[0]["rules"], "older rules", "the step's writes rolled back")
+        StoriesService(db_url()).recompute()                          # the next run tries it again, and it works
+        self.assertEqual(self._setting()[0]["rules"], rules_stamp())
 
 
 if __name__ == "__main__":

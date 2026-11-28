@@ -192,7 +192,8 @@ class Rows(_Db):
         self.assertEqual(jobs._happenings_step(self.cur), {"keyed": 1, "checked": 0, "left": 0})
         with mock.patch.object(HP, "backfill", side_effect=RuntimeError("boom")):
             got = jobs._happenings_step(self.cur)
-        self.assertEqual(got, {"error": "boom"})
+        self.assertRegex(got["error"], r"^RuntimeError: boom \(at markx/jobs\.py:\d+ _happenings_step\)$")   # 0286
+        self.assertEqual(set(got), {"error"})
         self.cur.execute("SELECT count(*) FROM mx_happenings")                   # the transaction still works
         self.assertEqual(self.cur.fetchone()[0], 1)
 

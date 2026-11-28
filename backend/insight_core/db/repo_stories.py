@@ -6,6 +6,7 @@ return, touching only the rows that differ.
 from __future__ import annotations
 
 import json
+import logging
 from collections import defaultdict
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -28,8 +29,15 @@ from insight_core.utils import voice as voice_keys
 from insight_core.utils.tree_rules import _PAGE
 from insight_core.utils.url_normalization import normalize_url
 
+logger = logging.getLogger(__name__)
+
 LINKS_BATCH = 500
 KEY_CHARS = 500   # keys are cut to an index row's limit: two longer ones may share a row, never miss one
+# A link longer than this is no join link (0286): a btree index row holds at most 2,704 bytes (post_links' keys and
+# target index), and a 2,712-byte newsletter tracking link stopped the story job for 4 days (2026-11-24). On the
+# 2026-11-27 copy 6 of 1.1M links were longer than 2,048 bytes and none was shared by two posts, so none joined
+# anything; the post's refs (post_refs, keyed by md5) still hold the address.
+LINK_MAX_BYTES = 2048
 
 
 def source_account(platform: Optional[str], handle: Optional[str]) -> Optional[str]:
@@ -279,7 +287,13 @@ class SourceFacts:
 class StoriesRepository:
     @staticmethod
     def write_links(cur: Cursor, post_id: str, links: Sequence[PostLink]) -> None:
-        """One post's links become exactly `links` (rows that did not change are not written)."""
+        """One post's links become exactly `links` (rows that did not change are not written); one longer than
+        LINK_MAX_BYTES is left out (logged)."""
+        long = [link for link in links if len(link.url.encode()) > LINK_MAX_BYTES]
+        if long:
+            logger.warning("Post %s: %d link(s) over %d bytes left out (e.g. %s…)", post_id, len(long), LINK_MAX_BYTES,
+                           long[0].url[:80])
+            links = [link for link in links if len(link.url.encode()) <= LINK_MAX_BYTES]
         cur.execute("DELETE FROM post_links WHERE post_id = %s AND NOT (target_url = ANY(%s))",
                     (post_id, [link.url for link in links]))
         if links:
@@ -337,8 +351,16 @@ class StoriesRepository:
         )
         rows = cur.fetchall()
         for post_id, url, content_html, platform, handle, content in rows:
-            self.write_links(cur, str(post_id), extract_links(content_html, url, source_kind(platform, handle), content))
-            PostRefsRepository.write(cur, str(post_id), refs_of(content_html, content, url))
+            # one post's failure is its own (0286): its links are left unread and it is marked read, so the batch
+            # and every post after it go on (a post that failed every batch stopped the story job for 4 days)
+            cur.execute("SAVEPOINT post_links")
+            try:
+                self.write_links(cur, str(post_id), extract_links(content_html, url, source_kind(platform, handle), content))
+                PostRefsRepository.write(cur, str(post_id), refs_of(content_html, content, url))
+                cur.execute("RELEASE SAVEPOINT post_links")
+            except Exception:  # noqa: BLE001 - logged with the post; the others are read
+                cur.execute("ROLLBACK TO SAVEPOINT post_links")
+                logger.exception("Post %s: its links could not be read; left unread", post_id)
         if rows:
             cur.execute("UPDATE posts SET links_scanned_at = now(), refs_scanned_at = now() WHERE id = ANY(%s::uuid[])",
                         ([r[0] for r in rows],))

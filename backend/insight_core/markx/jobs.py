@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from insight_core.utils import peak
+from insight_core.utils.failure import failure_text
 from insight_core.utils.idle_trim import libc_trim, rss_mb
 
 log = logging.getLogger(__name__)
@@ -350,7 +351,7 @@ def _happenings_step(cur: Any) -> Dict[str, Any]:
             return happening.backfill(cur)
     except Exception as exc:
         log.exception("Mark X candidates: the happenings backfill step failed")
-        return {"error": str(exc)[:300]}
+        return {"error": failure_text(exc, 300)}
 
 
 def _units_step(cur: Any) -> Dict[str, Any]:
@@ -362,7 +363,7 @@ def _units_step(cur: Any) -> Dict[str, Any]:
             return units.backfill(cur)
     except Exception as exc:
         log.exception("Mark X candidates: the units step failed")
-        return {"error": str(exc)[:300]}
+        return {"error": failure_text(exc, 300)}
 
 
 def _issues_step(cur: Any, now: datetime) -> Dict[str, Any]:
@@ -374,7 +375,7 @@ def _issues_step(cur: Any, now: datetime) -> Dict[str, Any]:
             return units.issues_step(cur, now)
     except Exception as exc:
         log.exception("Mark X candidates: the own round-ups step failed")
-        return {"error": str(exc)[:300]}
+        return {"error": failure_text(exc, 300)}
 
 
 def _json(value: Any) -> str:
@@ -435,7 +436,10 @@ class Jobs:
                     **({"load_posts": tally} if (tally := tasks.load_tally(top=8)) else {})}
         with self._tx() as cur:
             cur.execute("INSERT INTO mx_jobs (job) VALUES (%s) ON CONFLICT (job) DO NOTHING", (job,))
-            cur.execute(f"""UPDATE mx_jobs SET stage = NULL, stage_at = NULL, finished_at = now(), last = %(last)s::jsonb,
+            # `ok_at`: the last good run's end, carried through failures (Needs attention says since when, 0286)
+            cur.execute(f"""UPDATE mx_jobs SET stage = NULL, stage_at = NULL, finished_at = now(),
+                                  last = %(last)s::jsonb || jsonb_strip_nulls(jsonb_build_object('ok_at',
+                                      CASE WHEN %(ok)s THEN to_jsonb(now()) ELSE last->'ok_at' END)),
                                   wanted_at = CASE WHEN %(again)s THEN COALESCE(wanted_at, now()) ELSE wanted_at END,
                                   failures = CASE WHEN %(failed)s THEN failures + 1 WHEN %(ok)s THEN 0 ELSE failures END,
                                   {_COUNTED}
@@ -468,7 +472,7 @@ class Jobs:
                 built = _issues_step(cur, started)
         except Exception as exc:   # the posts wait for the next run
             log.exception("Mark X candidates: the run failed; the posts wait for the next")
-            self._finish("candidates", {"ok": False, "error": str(exc)[:500], "mentions_since": since_text,
+            self._finish("candidates", {"ok": False, "error": failure_text(exc), "mentions_since": since_text,
                                         "seconds": round(time.monotonic() - t0, 1)}, again=True)
             return None
         seconds = round(time.monotonic() - t0, 1)
@@ -508,7 +512,7 @@ class Jobs:
                                           lambda: tasks.PLANNERS[kind](cur))
             except Exception as exc:
                 log.exception("Mark X jobs: planning %s failed", kind)
-                out[kind] = {"error": str(exc)[:300]}
+                out[kind] = {"error": failure_text(exc, 300)}
                 continue
             seconds = round(time.monotonic() - t, 1)
             if added is None:
@@ -523,7 +527,7 @@ class Jobs:
                 out["not_asked"] = consumers.close_off(cur)
         except Exception as exc:  # noqa: BLE001 - tried again at the next plan
             log.exception("Mark X jobs: closing the tasks no feature reads failed")
-            out["not_asked"] = {"error": str(exc)[:300]}
+            out["not_asked"] = {"error": failure_text(exc, 300)}
         return out
 
     @contextmanager
@@ -535,7 +539,7 @@ class Jobs:
                 yield cur
         except Exception as exc:  # noqa: BLE001
             log.exception("Mark X lane: planning %s failed", kind)
-            out[kind] = {"error": str(exc)[:300]}
+            out[kind] = {"error": failure_text(exc, 300)}
 
     def lane(self) -> Dict[str, Any]:
         """One lane pass (LANE_EVERY): the fresh lane's planners, then every lease-planned kind a feature reads whose
@@ -581,7 +585,7 @@ class Jobs:
                             _PLAN_REST[kind] = time.monotonic() + PLAN_REST_SECONDS
         except Exception as exc:  # noqa: BLE001 - the next pass tries again
             log.exception("Mark X lane: the pass failed")
-            out["error"] = str(exc)[:300]
+            out["error"] = failure_text(exc, 300)
         seconds, cpu_s = round(time.monotonic() - t0, 2), round(time.thread_time() - c0, 2)
         rss_after = rss_mb()
         trim = libc_trim()
@@ -606,7 +610,7 @@ class Jobs:
                     placed = track_kept.refresh(cur)
         except Exception as exc:  # noqa: BLE001 - derived; the readers place a track live without it
             log.exception("Mark X jobs: keeping the track placements failed")
-            return {"failed": str(exc)[:300]}
+            return {"failed": failure_text(exc, 300)}
         return {"placed": placed, "seconds": round(time.monotonic() - t, 1)}
 
     def official(self) -> Optional[Dict[str, Any]]:
@@ -618,7 +622,7 @@ class Jobs:
             out = mx_official.run(self.db_url, now=self.clock())
         except Exception as exc:
             log.exception("Mark X official channels: the pass failed")
-            self._finish("official", {"ok": False, "error": str(exc)[:500], "seconds": round(time.monotonic() - t0, 1)})
+            self._finish("official", {"ok": False, "error": failure_text(exc), "seconds": round(time.monotonic() - t0, 1)})
             return None
         ok = "error" not in out
         self._finish("official", {"ok": ok, "seconds": round(time.monotonic() - t0, 1), **out})
@@ -633,7 +637,7 @@ class Jobs:
             out = mx_discussions.run(self.db_url, now=self.clock())
         except Exception as exc:
             log.exception("Mark X discussions: the pass failed")
-            self._finish("discussions", {"ok": False, "error": str(exc)[:500],
+            self._finish("discussions", {"ok": False, "error": failure_text(exc),
                                          "seconds": round(time.monotonic() - t0, 1)})
             return None
         self._finish("discussions", {"ok": True, "seconds": round(time.monotonic() - t0, 1), "peak_mb": peak.mb(),
@@ -666,7 +670,7 @@ class Jobs:
                 out = keep(None)
         except Exception as exc:
             log.exception("Kept views: building %s failed; tried again later", job)
-            self._finish(job, {"ok": False, "error": str(exc)[:500], "seconds": round(time.monotonic() - t0, 1)},
+            self._finish(job, {"ok": False, "error": failure_text(exc), "seconds": round(time.monotonic() - t0, 1)},
                          again=again)
             return None
         seconds = round(time.monotonic() - t0, 1)
@@ -703,7 +707,7 @@ class Jobs:
                 kept = track_brief.keep_issues(cur, now=self.clock())
         except Exception as exc:  # noqa: BLE001 - derived; the issues kept stay as they were
             log.exception("Mark X jobs: the track briefs failed")
-            return {"failed": str(exc)[:300]}
+            return {"failed": failure_text(exc, 300)}
         return {"joined": joined, "built": kept["built"], "seconds": round(time.monotonic() - t, 1)}
 
     def _keep_track_subtopics(self) -> Dict[str, Any]:
@@ -716,7 +720,7 @@ class Jobs:
                 got = track_subtopics.refresh(cur, now=self.clock())
         except Exception as exc:  # noqa: BLE001 - derived; the pages show the sub-topics as they were
             log.exception("Mark X jobs: clustering the track sub-topics failed")
-            return {"failed": str(exc)[:300]}
+            return {"failed": failure_text(exc, 300)}
         return {"tracks": got, "seconds": round(time.monotonic() - t, 1)}
 
     def unread(self) -> Optional[Dict[str, Any]]:
@@ -747,20 +751,21 @@ class Jobs:
         wanted, after_at = bool(row[0]), row[1]
         self._begin("stories", "regrouping" if wanted else "rebuilding")
         try:
-            out = StoriesService(self.db_url, clock=self.clock).recompute_safely() or {}
+            service = StoriesService(self.db_url, clock=self.clock)
+            out = service.recompute_safely() or {}
             with self._tx() as cur:
                 ix = mark_ix(cur)
         except Exception as exc:
             log.exception("Mark IX's story job: the run failed; tried again after its backoff")
-            self._finish("stories", {"ok": False, "error": str(exc)[:500], "seconds": round(time.monotonic() - t0, 1)},
+            self._finish("stories", {"ok": False, "error": failure_text(exc), "seconds": round(time.monotonic() - t0, 1)},
                          again=wanted)
             return None
         failed = not out   # recompute_safely logged the failure
         last = {"ok": not failed, "seconds": round(time.monotonic() - t0, 1), "wanted": wanted,
-                **{k: out[k] for k in ("skipped", "batches", "yielded", "posts", "changed") if k in out},
+                **{k: out[k] for k in ("skipped", "batches", "yielded", "posts", "changed", "redo_error") if k in out},
                 "rebuild": {k: ix.get(k) for k in ("rebuild", "phase", "done", "total")}}
         if failed:
-            last["error"] = "the story job failed (its log says why)"
+            last["error"] = getattr(service, "last_error", None) or "the story job failed (its log says why)"
         last["peak_mb"] = peak.mb()   # the story run's own: before the originals and web reads that follow it
         if wanted and not out.get("skipped") and (
                 after_at is None or (self.clock() - datetime.fromisoformat(after_at)).total_seconds() >= ORIGINALS_GAP):
@@ -791,7 +796,7 @@ class Jobs:
             return {"ok": True, "seconds": round(time.monotonic() - t0, 1)}
         except Exception as exc:  # noqa: BLE001 - the story run stands
             log.warning("Could not ask for the stories' originals: %s", exc)
-            return {"ok": False, "error": str(exc)[:300], "seconds": round(time.monotonic() - t0, 1)}
+            return {"ok": False, "error": failure_text(exc, 300), "seconds": round(time.monotonic() - t0, 1)}
 
     def decide(self) -> Optional[Dict[str, Any]]:
         """The candidate finder, then one decision run in its own snapshot, within its time limit (`limit_for`), each
@@ -871,7 +876,7 @@ class Jobs:
             return None
         except Exception as exc:
             log.exception("Mark X decisions: the run failed")
-            self._finish("decide", {"ok": False, "error": str(exc)[:500], "stages": stages, "rss_mb": rss,
+            self._finish("decide", {"ok": False, "error": failure_text(exc), "stages": stages, "rss_mb": rss,
                                     "seconds": round(time.monotonic() - t0, 1)}, again=True)
             return None
         end = time.monotonic()
@@ -1134,7 +1139,10 @@ class Runner:
         error = f"no word from the run for over {self.hard_limit + STALE_MARGIN:.0f} s"
         dead = {"ok": False, "error": error, "stage": s["stage"]}
         with database.transaction(self.db_url) as cur:
-            cur.execute(f"""UPDATE mx_jobs SET stage = NULL, stage_at = NULL, finished_at = now(), last = %(last)s::jsonb,
+            # `ok_at`: the last good run's end, carried through failures (Needs attention says since when, 0286)
+            cur.execute(f"""UPDATE mx_jobs SET stage = NULL, stage_at = NULL, finished_at = now(),
+                                  last = %(last)s::jsonb || jsonb_strip_nulls(jsonb_build_object('ok_at',
+                                      CASE WHEN %(ok)s THEN to_jsonb(now()) ELSE last->'ok_at' END)),
                                   wanted_at = COALESCE(wanted_at, now()), failures = failures + 1, {_COUNTED}
                             WHERE job = %(job)s AND stage = %(stage)s AND stage_at = %(stage_at)s
                         RETURNING wanted_at, finished_at, failures""",

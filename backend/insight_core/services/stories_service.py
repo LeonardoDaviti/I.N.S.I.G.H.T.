@@ -32,6 +32,7 @@ from insight_core.db.repo_stories import SourceFacts, StoriesRepository
 from insight_core.services import page_titles
 from insight_core.services.news_service import NewsService
 from insight_core.utils import stamps
+from insight_core.utils.failure import failure_text
 from insight_core.utils.news_rules import news, surges
 from insight_core.utils.addresses import host_of, is_tweet, site_of
 from insight_core.utils import voice
@@ -86,6 +87,8 @@ class StoriesService:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.news = news or NewsService(db_url, clock=self.clock)
         self._discovered: tuple = ("", None)
+        self.last_error: Optional[str] = None   # the last recompute_safely failure (failure_text)
+        self._in_redo = False                    # the step running is a rule change's own (`step`, `recompute`)
         self._unsettled: Optional[tuple] = None
         code_stamp()
 
@@ -111,8 +114,9 @@ class StoriesService:
             return SeriesRepository.run(cur, self.clock())
 
     def recompute(self, *, full: bool = False) -> Dict[str, Any]:
-        """The story job: what the queue holds, a batch a transaction (a rule change's rebuild first),
-        or with `full` every post at once (the oracle). Returns a summary."""
+        """The story job: what the queue holds, a batch a transaction, then a rule change's rebuild (never before
+        the queue's new posts: `step`); or with `full` every post at once (the oracle). Returns a summary; a rule
+        change's step that failed is its `redo_error` (the batches before it stand, the next run tries it again)."""
         started = time.monotonic()
         if not full and self._resting():
             return {"skipped": "resting after a yield"}
@@ -134,21 +138,31 @@ class StoriesService:
             return summary
         totals: Counter = Counter()
         while True:
-            with db.transaction(self.db_url) as cur:
-                if not self._lock(cur):
-                    return {**totals, "links_filled": filled} if totals else {"skipped": True, "links_filled": filled}
-                if not self.advance(cur, totals, links_filled=filled, started=started):
-                    self.settle_slice(cur)
-                    return {"computed_at": self.clock().isoformat(), "full": False, **totals, "links_filled": filled,
-                            "batches": totals["batches"], "seconds": round(time.monotonic() - started, 2)}
-                if time.monotonic() - started >= STEP_BUDGET_S:
-                    self.settle_slice(cur)
-                    SystemSettingsRepository.upsert(cur, YIELD_KEY, {"at": self.clock().isoformat()})
-                    logger.info("Stories: yielded after %.0f s with work left (%d batches)",
-                                time.monotonic() - started, totals["batches"])
-                    return {"computed_at": self.clock().isoformat(), "full": False, **totals, "links_filled": filled,
-                            "batches": totals["batches"], "yielded": True,
-                            "seconds": round(time.monotonic() - started, 2)}
+            try:
+                with db.transaction(self.db_url) as cur:
+                    if not self._lock(cur):
+                        return {**totals, "links_filled": filled} if totals else {"skipped": True, "links_filled": filled}
+                    more = self.advance(cur, totals, links_filled=filled, started=started)
+                    if more and time.monotonic() - started >= STEP_BUDGET_S:
+                        self.settle_slice(cur)
+                        SystemSettingsRepository.upsert(cur, YIELD_KEY, {"at": self.clock().isoformat()})
+                        logger.info("Stories: yielded after %.0f s with work left (%d batches)",
+                                    time.monotonic() - started, totals["batches"])
+                        return {"computed_at": self.clock().isoformat(), "full": False, **totals,
+                                "links_filled": filled, "batches": totals["batches"], "yielded": True,
+                                "seconds": round(time.monotonic() - started, 2)}
+                    if not more:
+                        self.settle_slice(cur)
+                        return {"computed_at": self.clock().isoformat(), "full": False, **totals,
+                                "links_filled": filled, "batches": totals["batches"],
+                                "seconds": round(time.monotonic() - started, 2)}
+            except Exception as exc:  # noqa: BLE001 - a rule change's own step: kept, the batches before it stand
+                if not self._in_redo:
+                    raise
+                logger.exception("Stories: a rule change's step failed; new posts are still grouped")
+                return {"computed_at": self.clock().isoformat(), "full": False, **totals, "links_filled": filled,
+                        "batches": totals["batches"], "redo_error": failure_text(exc),
+                        "seconds": round(time.monotonic() - started, 2)}
 
     def _decision_waiting(self) -> bool:
         """Whether Mark X's decision run is wanted, not running, and has waited DECISION_WAIT_S or more
@@ -273,6 +287,20 @@ class StoriesService:
         keep and `counts`."""
         stamp = rules_stamp()
         rebuild = previous.get("rebuild")
+        self._in_redo = False
+        if self._redo_waits(previous, rebuild, stamp):
+            # 0286: a rule change never holds new posts back. The queue's posts are grouped (by these rules) before
+            # the change's own steps; those steps follow when the queue is empty, and their failure is theirs alone
+            # (`recompute` keeps it as `redo_error`). v10.47's change failed its first step for 4 days with every new
+            # post waiting behind it.
+            self._facts_changed(cur, sources, previous.get("facts"))
+            batch = self._batch(cur, sources, previous, now, stamp["grouping"], redo=False, window=window,
+                                queue_only=True)
+            if batch is not None:
+                if rebuild:
+                    batch["rebuild"] = rebuild
+                return batch
+        self._in_redo = True
         if rebuild and rebuild.get("rules") != stamp:
             adopted = self._adopt(cur, sources, previous, rebuild, stamp, now)
             if adopted is not None:
@@ -290,6 +318,7 @@ class StoriesService:
                 return {"rules": dict(stamp), "counts": Counter(batches=1)}
         if rebuild and rebuild["phase"] != "stories":
             return self._rebuild_step(cur, sources, rebuild, stamp)
+        self._in_redo = False
         self._facts_changed(cur, sources, previous.get("facts"))
         batch = self._batch(cur, sources, previous, now, stamp["grouping"], redo=bool(rebuild), window=window)
         if batch is not None:
@@ -306,6 +335,14 @@ class StoriesService:
                 done.update(full_at=now.isoformat(), discover="all")
             return done
         return None
+
+    @staticmethod
+    def _redo_waits(previous: Dict[str, Any], rebuild: Optional[Dict[str, Any]], stamp: Dict[str, str]) -> bool:
+        """Whether a rule change's own steps (adopting, beginning, keys, threads, names) are what `step` would do
+        next: the ones that must not run before the queue's new posts."""
+        if rebuild:
+            return rebuild.get("rules") != stamp or rebuild.get("phase") != "stories"
+        return previous.get("rules") != stamp
 
     def _begin_redo(self, cur: Any, sources: SourceFacts, stored: Dict[str, str], redo: str, stamp: Dict[str, str],
                     now: datetime) -> Dict[str, Any]:
@@ -436,10 +473,13 @@ class StoriesService:
                 "accounts": sorted(a for a in sources.of_account)}
 
     def _batch(self, cur: Any, sources: SourceFacts, previous: Dict[str, Any], now: datetime, made_by: str, *,
-               redo: bool, window: bool) -> Optional[Dict[str, Any]]:
+               redo: bool, window: bool, queue_only: bool = False) -> Optional[Dict[str, Any]]:
         """A batch of the queue (else, in a rebuild, a rule change's) and what it touches, regrouped; then News,
-        Classics and Discover for them. None when the queue is empty and News's window has not moved."""
+        Classics and Discover for them. None when the queue is empty and News's window has not moved; with
+        `queue_only` (a rule change waits behind it), None when the queue is empty."""
         taken = self.repo.take_queue(cur, STORY_BATCH)
+        if queue_only and not taken:
+            return None
         rebuilding = not taken and redo
         if rebuilding:
             taken = self.repo.take_queue(cur, REBUILD_BATCH, redo=True)
@@ -669,11 +709,13 @@ class StoriesService:
 
     def recompute_safely(self, *, full: bool = False) -> Optional[Dict[str, Any]]:
         """The job, logged and never raising (after a fetch run, at start)."""
+        self.last_error = None
         try:
             summary = self.recompute(full=full)
             logger.info("Stories: %s", summary)
-        except Exception:  # noqa: BLE001 - stories are derived; the next run recomputes them
+        except Exception as exc:  # noqa: BLE001 - stories are derived; the next run recomputes them
             logger.exception("Stories: the story job failed")
+            self.last_error = failure_text(exc)   # what the jobs keep and the app shows (0286)
             return None
         if not summary.get("skipped"):
             self.keep_discover()

@@ -13,6 +13,23 @@ export function useAttention() {
   return useQuery({ queryKey: [...ATTENTION_KEY], queryFn: () => api.getAttention(), refetchInterval: 5 * 60_000 });
 }
 
+/** On News (0286): while the story job fails, News says so, with since when and why (the Needs attention item
+ *  `job:stories`); before, the job failed 4 days and News only looked quiet. Nothing while it works. */
+export function StoriesStopped() {
+  const attention = useAttention();
+  const item = attention.data?.items.find((i) => i.key === 'job:stories');
+  if (!item) return null;
+  return (
+    <p role="status" data-attention="job:stories"
+       className="mb-4 rounded-md border border-line bg-surface px-3 py-2 text-[0.8125rem] leading-5 text-fg-2 [overflow-wrap:anywhere]">
+      <span className="font-medium text-fg">
+        New posts are not being grouped into stories{item.since ? ` (last grouped ${formatRelativeTime(item.since)})` : ''}.
+      </span>{' '}
+      {item.detail}
+    </p>
+  );
+}
+
 function Item({ item, onOpenSource }: { item: AttentionItem; onOpenSource?: (id: string) => void }) {
   const title = item.source_id && onOpenSource ? (
     <button type="button" className="text-left font-medium text-fg underline-offset-2 hover:underline"
