@@ -53,15 +53,17 @@ T = TypeVar("T")
 
 class HttpError(ValueError):
     """A failed request: status (None for a network error), retry_after (Retry-After seconds, else None),
-    timed_out, unreachable (no resolve, refused or no route: the source doctor's dead host)."""
+    timed_out, unreachable (no resolve, refused or no route: the source doctor's dead host), body (an HTTP error
+    answer's first ERROR_BODY_BYTES as text: full_text tells a bot wall's 403 by it; never in the message)."""
 
     def __init__(self, message: str, *, status: Optional[int] = None, retry_after: Optional[int] = None,
-                 timed_out: bool = False, unreachable: bool = False) -> None:
+                 timed_out: bool = False, unreachable: bool = False, body: Optional[str] = None) -> None:
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
         self.timed_out = timed_out
         self.unreachable = unreachable
+        self.body = body
 
     @property
     def their_trouble(self) -> bool:
@@ -99,7 +101,7 @@ def _classified(action: str, url: str) -> Iterator[None]:
         body = exc.read(ERROR_BODY_BYTES).decode("utf-8", errors="replace").strip()
         detail = (exc.reason or "") if body.startswith("<") else body[:200]
         raise HttpError(f"HTTP {exc.code} while {action} {url}: {detail}", status=exc.code,
-                        retry_after=_retry_after(exc.headers)) from exc
+                        retry_after=_retry_after(exc.headers), body=body) from exc
     except urllib.error.URLError as exc:
         raise HttpError(f"Failed {action} {url}: {exc.reason}",
                         timed_out=isinstance(exc.reason, TimeoutError), unreachable=_unreachable(exc.reason)) from exc

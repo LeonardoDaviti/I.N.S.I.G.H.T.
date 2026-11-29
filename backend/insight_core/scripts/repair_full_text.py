@@ -155,7 +155,7 @@ class Repair:
             if index:
                 await self.http.sleep(full_text.PAGE_DELAY_S)
             try:
-                found, outcome = await self._read(post, kind)
+                found, outcome, rendered = await self._read(post, kind)
             except KindUnavailable as exc:
                 self._stop(host, exc.reason, items[index:])
                 return
@@ -174,7 +174,9 @@ class Repair:
             failures = 0
             self.outcomes[outcome] += 1
             # nothing longer for a post with no body is a failed try: read again
-            await asyncio.to_thread(self._write, post, found, outcome, failed=not found and full_text.empty_read_failed(post))
+            # a challenge too, read again a week later
+            failed = not found and (outcome == full_text.CHALLENGED or full_text.empty_read_failed(post))
+            await asyncio.to_thread(self._write, post, found, outcome, failed=failed, rendered=rendered)
             self.counts["repaired" if found else "nothing_longer"] += 1
             done = self.counts["repaired"] + self.counts["nothing_longer"] + self.counts["failed"]
             if done % 100 == 0:
@@ -185,36 +187,38 @@ class Repair:
         self.stopped[host] = reason
         self.counts["left"] += len(left)
 
-    async def _read(self, post: Dict[str, Any], kind: Any) -> Tuple[Optional[Dict[str, Any]], str]:
-        """(the full body ({content, content_html, metadata}) or None, the read's outcome)."""
+    async def _read(self, post: Dict[str, Any], kind: Any) -> Tuple[Optional[Dict[str, Any]], str, bool]:
+        """(the full body ({content, content_html, metadata}) or None, the read's outcome, whether the browser
+        rendered the page)."""
         current = full_text.body_text(post)
         if kind.name == "nitter_rss":
             fresh = await kind.read_article_post(post)
             if fresh is None:
                 raise x_articles.ArticleUnavailable(f"no X Article for {post['url']}")
             found = {key: fresh[key] for key in ("title", "content", "content_html", "metadata")}
-            return found, full_text.outcome_of(fresh["metadata"]) or full_text.FULL
+            return found, full_text.outcome_of(fresh["metadata"]) or full_text.FULL, False
         if isinstance(kind, SubstackKind):
             fresh = await kind.read_post(post["source"], post["url"])
             if not fresh or fresh["metadata"].get("paywalled") or len(full_text.body_text(fresh)) <= len(current):
-                return None, full_text.NOTHING_LONGER
+                return None, full_text.NOTHING_LONGER, False
             return ({"content": fresh["content"], "content_html": fresh["content_html"], "metadata": fresh["metadata"]},
-                    full_text.FULL)
+                    full_text.FULL, False)
         read = await full_text.read_page(self.http, post["url"], current, title=post.get("title"),
                                          site=str(post["source"].get("handle_or_url") or ""))
         if read.article is None:
-            return None, read.outcome
-        return full_text.with_full_text({}, *read.article, precision=read.precision), read.outcome   # content, content_html and metadata
+            return None, read.outcome, read.rendered
+        # content, content_html and metadata
+        return full_text.with_full_text({}, *read.article, precision=read.precision), read.outcome, read.rendered
 
     def _write(self, post: Dict[str, Any], found: Optional[Dict[str, Any]], outcome: str, *,
-               failed: bool = False, counted: bool = True) -> None:
+               failed: bool = False, counted: bool = True, rendered: bool = False) -> None:
         """Store a read: its full text, or only that it was checked, with its outcome and the rules' version.
         Counted in page_tries; a failed one is not checked, so it is read again."""
         now = self.clock()
         tried = ({PAGE_TRIES_KEY: full_text.with_page_try(post, now, failed=failed)["metadata"][PAGE_TRIES_KEY]}
                  if counted else {})
         checked = {} if failed else {FULL_TEXT_CHECKED: now.isoformat()}
-        why = full_text.with_outcome({}, outcome, now)["metadata"]
+        why = full_text.with_outcome({}, outcome, now, rendered=rendered)["metadata"]
         with db.transaction(self.db_url) as cur:
             if found:
                 self.posts.save_full_text(cur, post["id"], {**found, "metadata": {**found["metadata"], **checked, **tried, **why}})

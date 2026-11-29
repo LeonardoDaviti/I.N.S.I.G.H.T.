@@ -377,6 +377,24 @@ size of `pg_dump -Fc`, and the restore takes about 41 s, as `pg_restore` does.
 **Explored on its own:** the README in the zip says how (DuckDB, pandas, SQLite, or
 `psql -f schema.sql` into any Postgres with pgvector, then `\copy` each CSV).
 
+## The browser service (issue 0293): off by default
+
+An opt-in container (`browser/`) that reads what INSIGHT's plain HTTP fetch cannot: a teaser whose page needs a script,
+or whose site answered 403 with a bot wall, is rendered once by Lightpanda 1.0.6 (one process per page, telemetry off)
+and read by the same article rules; a page that is a challenge even to the browser is stored as `challenged` (shown
+"Summary only", read again a week later). 404/402/451 and paywalled pages are never rendered. Without it nothing
+changes.
+
+    docker compose --profile browser up -d --build browser
+    echo "INSIGHT_BROWSER_URL=http://browser:8790" >> .env    # then restart backend and ingestion
+
+The service owns the pace: 3-5 s between a site's actions, at most `INSIGHT_BROWSER_DAILY_ACTIONS` (300) a site a day,
+and an hour's pause (doubling on repeat) at the first 429, 403 or challenge; it keeps that state in the
+`browser_state` volume. It has no database address, no Docker socket and no published port, and runs as a non-root
+user within 1.5 GB (`INSIGHT_BROWSER_MEM_LIMIT`). Measured with no browser open: about 25 MB; 100 renders peak under
+40 MB on the test pages. Its tests: `python3 -m unittest browser.tests.test_service -v` (throwaway containers on a
+network with no way out).
+
 ## Mark X Shadow (issue 0086): off by default
 Mark X reads every post beside Mark IX and writes only its own `mx_*` tables (migration 0068). Mark IX's feed, stories, News, Classics and Discover don't change because of it. It ships **off**: no Mark X job runs and `/api/markx/*` answers 404.
 

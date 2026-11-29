@@ -1,0 +1,110 @@
+"""The browser service tests' local web site (0293): synthetic pages only, served on a Docker network with no way out.
+
+  /article/script     an article built by a script (a "needs script" page)
+  /article/plain      an article in its HTML
+  /limit              429
+  /wall               403 "Just a moment..." (a challenge)
+  /plain/<n>          small pages for the memory runs
+  /set-login          sets a persistent login cookie (181 days), as a magic link would
+  /api/me.json        names the account when the login cookie is sent
+  /login/             a login page
+  /r/examplesub/new/  a listing built from the shared records fixture: LISTING_FIRST posts, then LISTING_STEP more
+                      on each scroll (as Reddit's infinite listing)
+  /hits               how many times each path was asked (the tests read it)
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+FIXTURE = os.getenv("FIXTURE", "/fixtures/listing_records.json")
+FIRST = int(os.getenv("LISTING_FIRST", "3"))
+STEP = int(os.getenv("LISTING_STEP", "2"))
+COOKIE = "reddit_session"
+HITS: Counter = Counter()
+
+ARTICLE = " ".join(f"Sentence {n} of a long article that a reader keeps, with enough words to be one." for n in range(60))
+
+
+def _post(record: dict) -> str:
+    a = lambda v: html.escape(str(v), quote=True)   # noqa: E731
+    attrs = (f'id="{a(record["id"])}" subreddit-prefixed-name="{a(record["subreddit"])}" post-title="{a(record["title"])}" '
+             f'author="{a(record["author"])}" score="{a(record["score"])}" comment-count="{a(record["comments"])}" '
+             f'created-timestamp="{a(record["created"])}" post-type="{a(record["type"])}" domain="{a(record["domain"])}" '
+             f'content-href="{a(record["link"])}" permalink="{a(record["permalink"])}"'
+             + (" nsfw" if record["nsfw"] else "") + (" promoted" if record["promoted"] else ""))
+    flair = f'<shreddit-post-flair>{html.escape(record["flair"])}</shreddit-post-flair>' if record["flair"] else ""
+    body = (f'<a slot="text-body" href="{a(record["permalink"])}"><div property="schema:articleBody">'
+            f'{record["body_html"]}</div></a>') if record["body_html"] is not None else ""
+    media = "".join(f'<img src="{a(m)}" alt="">' for m in record["media"])
+    return f"<shreddit-post {attrs}>{flair}{body}{media}</shreddit-post>"
+
+
+def listing() -> str:
+    records = json.load(open(FIXTURE, encoding="utf-8"))["records"]
+    posts = [_post(r) for r in records]
+    return ("<html><head><title>r/examplesub</title><style>shreddit-post{display:block;height:900px}</style></head>"
+            "<body><main id=feed></main><script>"
+            f"const posts = {json.dumps(posts).replace('</', '<\\/')}; let shown = 0;"
+            "function more(n) { const end = Math.min(posts.length, shown + n);"
+            "  for (; shown < end; shown++) document.getElementById('feed').insertAdjacentHTML('beforeend', posts[shown]);"
+            "  if (n !== FIRST_N) fetch('/more?at=' + shown); }"
+            "more(FIRST_N); let busy = false;"
+            "window.addEventListener('scroll', () => { if (busy) return; busy = true;"
+            "  setTimeout(() => { more(STEP_N); busy = false; }, 200); });"
+            "</script></body></html>").replace("FIRST_N", str(FIRST)).replace("STEP_N", str(STEP))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args) -> None:
+        pass
+
+    def _send(self, status: int, body: str, *, kind: str = "text/html", headers: dict | None = None) -> None:
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        HITS[path] += 1
+        logged_in = f"{COOKIE}=" in (self.headers.get("Cookie") or "")
+        if path == "/hits":
+            return self._send(200, json.dumps(HITS), kind="application/json")
+        if path == "/article/script":
+            return self._send(200, "<html><head><title>A built article</title></head><body><main id=m></main><script>"
+                                   f"document.getElementById('m').innerHTML = '<article><h1>A built article</h1>' + "
+                                   f"{json.dumps(''.join(f'<p>{ARTICLE}</p>' for _ in range(3)))} + '</article>';"
+                                   "</script></body></html>")
+        if path == "/article/plain" or path.startswith("/plain/"):
+            return self._send(200, f"<html><head><title>Plain</title></head><body><article><h1>Plain</h1><p>{ARTICLE}</p>"
+                                   "</article></body></html>")
+        if path == "/limit":
+            return self._send(429, "<html><body>Too many requests</body></html>", headers={"Retry-After": "3600"})
+        if path == "/wall":
+            return self._send(403, "<html><head><title>Just a moment...</title></head><body>"
+                                   "<div id=challenge-platform>Checking your browser</div></body></html>")
+        if path == "/set-login":
+            return self._send(200, "<html><head><title>Logged in</title></head><body>ok</body></html>",
+                              headers={"Set-Cookie": f"{COOKIE}=test-login-value; Max-Age=15638400; Path=/; HttpOnly"})
+        if path == "/api/me.json":
+            return self._send(200, json.dumps({"data": {"name": "test_reader"}} if logged_in else {}),
+                              kind="application/json")
+        if path.startswith("/login"):
+            return self._send(200, "<html><head><title>Log in</title></head><body><form>log in</form></body></html>")
+        if path == "/r/examplesub/new/":
+            return self._send(200, listing())
+        if path == "/more":
+            return self._send(200, "{}", kind="application/json")
+        return self._send(404, "<html><body>Not found</body></html>")
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT", "8000"))), Handler).serve_forever()

@@ -112,6 +112,7 @@ services:
       start_interval: 1s
     networks:
       - insight-network
+      - insight-browser
 
   ingestion:
     image: insight-backend:latest
@@ -170,6 +171,7 @@ services:
       start_period: 120s
     networks:
       - insight-network
+      - insight-browser
 
   frontend:
     image: insight-frontend:latest
@@ -201,6 +203,36 @@ services:
     networks:
       - insight-network
 
+  # Issue 0293: the browser service, opt-in (`docker compose --profile browser up -d`; then INSIGHT_BROWSER_URL in .env).
+  # Lightpanda for public pages the article reader could not read, real Chromium for the owner's own sessions. It
+  # has no database address, no Docker socket and no published port: only the API and ingestion reach it, on a
+  # network of their own (insight-browser); the database is not on it. The login window (noVNC) is reached only
+  # through INSIGHT's authenticated settings page. One persistent profile per site lives in browser_profiles (the
+  # login survives restarts); browser_state keeps the pace (pauses, the day's budget) across restarts.
+  browser:
+    image: insight-browser:latest
+    build:
+      context: ./browser
+      dockerfile: Dockerfile
+    container_name: insight-browser
+    profiles: ["browser"]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: ${INSIGHT_BROWSER_MEM_LIMIT:-1536m}
+    shm_size: "256mb"
+    user: pwuser
+    environment:
+      LIGHTPANDA_DISABLE_TELEMETRY: "true"
+      BROWSER_DAILY_ACTIONS: ${INSIGHT_BROWSER_DAILY_ACTIONS:-300}
+      BROWSER_GAP_MIN_S: ${INSIGHT_BROWSER_GAP_MIN_S:-3}
+      BROWSER_GAP_MAX_S: ${INSIGHT_BROWSER_GAP_MAX_S:-5}
+      BROWSER_PAUSE_S: ${INSIGHT_BROWSER_PAUSE_S:-3600}
+    volumes:
+      - browser_profiles:/profiles
+      - browser_state:/state
+    networks:
+      - insight-browser
+
 volumes:
   postgres_data:
     driver: local
@@ -208,7 +240,14 @@ volumes:
     driver: local
   insight_secrets:
     driver: local
+  browser_profiles:
+    driver: local
+  browser_state:
+    driver: local
 
 networks:
   insight-network:
+    driver: bridge
+  # Issue 0293: the browser service and the two containers that call it; never the database.
+  insight-browser:
     driver: bridge

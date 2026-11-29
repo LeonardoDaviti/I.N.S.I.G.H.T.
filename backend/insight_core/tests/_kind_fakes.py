@@ -1,11 +1,13 @@
 """Test adapters for the source-kind seam: FakeHttp answers from a dict and records every request; RecordingSleeper
-records the politeness delays a kind asked for instead of waiting them out; FakeKind is a scripted SourceKind.
+records the politeness delays a kind asked for instead of waiting them out; FakeKind is a scripted SourceKind;
+FakeBrowser is the browser service's client (ingestion/browser.py) answering from scripts, recording every call.
 """
 from __future__ import annotations
 
 import inspect
 from typing import Any, Callable, Mapping
 
+from insight_core.ingestion.browser import BrowserClient
 from insight_core.ingestion.http import Conditional, KindHttp, Validators
 from insight_core.ingestion.kinds.base import (
     ArchivePage,
@@ -217,3 +219,63 @@ def unavailable(reason: str) -> Callable[[Mapping[str, Any], int], list[dict]]:
         raise KindUnavailable(reason)
 
     return raise_unavailable
+
+
+class FakeBrowser(BrowserClient):
+    """The browser service's client with no service: renders answer from {url: html | answer dict | Exception}
+    (an answer dict is the service's own: {"state": "challenged"}, {"state": "limited", "until", "reason"}...), the
+    session calls from a list of answers each (the last one repeats). Every call is recorded in `calls`; the
+    public-address rule is BrowserClient's own (a guard resolving through `resolve`, default every host public)."""
+
+    def __init__(self, renders: Mapping[str, Any] | None = None, *, statuses: list | None = None,
+                 listings: list | None = None, logins: list | None = None, resolve=None, clock=None) -> None:
+        from insight_core.ingestion.http import AddressGuard
+
+        super().__init__("http://browser.test:8790", http=FakeHttp(),
+                         guard=AddressGuard(bridges=[], resolve=resolve or (lambda host, port: ["93.184.216.34"])),
+                         **({"clock": clock} if clock else {}))
+        self.renders = dict(renders or {})
+        self.statuses = list(statuses or [])
+        self.listings = list(listings or [])
+        self.logins = list(logins or [])
+        self.calls: list[tuple] = []
+
+    @staticmethod
+    def _next(answers: list) -> dict:
+        if not answers:
+            raise AssertionError("FakeBrowser: no answer scripted")
+        answer = answers[0] if len(answers) == 1 else answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer(answers) if callable(answer) else answer
+
+    async def render(self, url: str) -> dict:
+        self.check(url)
+        self.calls.append(("render", url))
+        answer = self.renders.get(url)
+        if answer is None:
+            return {"state": "ok", "status": 404, "html": "", "final_url": url, "requests": 1, "actions": 1}
+        if isinstance(answer, BaseException):
+            raise answer
+        if isinstance(answer, str):
+            return {"state": "ok", "status": 200, "html": answer, "final_url": url, "challenged": False,
+                    "requests": 3, "actions": 1}
+        return {"status": 200, "html": "", "final_url": url, "requests": 1, "actions": 1, **answer}
+
+    @property
+    def rendered(self) -> list[str]:
+        return [call[1] for call in self.calls if call[0] == "render"]
+
+    async def session_status(self, site: str) -> dict:
+        self.calls.append(("status", site))
+        return self._next(self.statuses)
+
+    async def listing(self, site: str, url: str, known_ids, max_scrolls: int) -> dict:
+        self.check(url)
+        self.calls.append(("listing", site, url, list(known_ids), max_scrolls))
+        return self._next(self.listings)
+
+    async def login_open(self, site: str, address: str) -> dict:
+        self.check(address)
+        self.calls.append(("login_open", site, address))
+        return self._next(self.logins)

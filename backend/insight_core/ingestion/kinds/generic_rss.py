@@ -783,10 +783,10 @@ class GenericRssKind(BaseKind):
             logger.warning("Full-text read of %s went wrong (%s): %s", post["url"], type(exc).__name__, str(exc)[:200])
             return full_text.with_outcome(post, full_text.error_outcome(exc), now)
         if read.article is None:
-            kept = full_text.with_page_try(post, now, failed=True) if full_text.empty_read_failed(post) else post
-            return full_text.with_outcome(kept, read.outcome, now)
+            kept = full_text.with_page_try(post, now, failed=True) if full_text.read_failed(post, read) else post
+            return full_text.with_outcome(kept, read.outcome, now, rendered=read.rendered)
         return full_text.with_outcome(full_text.with_full_text(post, *read.article, precision=read.precision),
-                                     read.outcome, now)
+                                     read.outcome, now, rendered=read.rendered)
 
     async def _read_again(self, source: Source, posts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """The source's stored teasers whose page read failed, read again: a slice at a time, PAGE_DELAY_S apart.
@@ -797,7 +797,7 @@ class GenericRssKind(BaseKind):
         try:
             due = await asyncio.to_thread(
                 self.teasers_due, str(source["id"]), now=self.clock(), max_tries=full_text.MAX_PAGE_TRIES,
-                apart=full_text.RETRY_APART, limit=full_text.RETRY_SLICE)
+                apart=full_text.RETRY_APART, limit=full_text.RETRY_SLICE, waits=full_text.RETRY_WAITS)
         except Exception as exc:  # noqa: BLE001 - the fetch stands
             logger.warning("Teaser lookup failed for %s: %s", source.get("handle_or_url"), exc)
             return posts
@@ -822,9 +822,9 @@ class GenericRssKind(BaseKind):
                                str(exc)[:200])
                 read = full_text.PageRead(full_text.error_outcome(exc))
             article = read.article
-            # nothing longer ends it, unless the post has no body at all
+            # nothing longer ends it, unless the post has no body at all; a challenge is read again later
             counted = full_text.with_outcome(full_text.with_page_try(
-                stored, now, failed=article is None and full_text.empty_read_failed(stored)), read.outcome, now)
+                stored, now, failed=full_text.read_failed(stored, read)), read.outcome, now, rendered=read.rendered)
             read_again[stored["url"]] = (full_text.with_full_text(counted, *article, precision=read.precision)
                                          if article else counted)
         if read_again:

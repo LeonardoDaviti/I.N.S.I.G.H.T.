@@ -7,20 +7,27 @@ read is retried on later fetches (MAX_PAGE_TRIES, RETRY_APART; metadata.page_tri
 metadata.page_read_outcome and metadata.full_text_rule (the repair re-reads once per rule version). A teaser is a
 short body or one cut with a "read more" link (cut_marker); the page must be the same article (same_article); a page
 with no longer article is tried by its embedded data (kinds/embedded_article.py), else NEEDS_SCRIPT.
+
+The browser fallback (0293), only while the browser service is configured (ingestion/browser.py): a NEEDS_SCRIPT
+read, or a 403 whose body is a bot wall (kinds/bot_wall.py), is read once more as the browser renders it, by the same
+rules (PageRead.rendered; the outcome records "rendered"). A browser that meets a challenge too is CHALLENGED: a
+failed try, read again only CHALLENGED_APART later. 404/402/451 and paywalled pages are never rendered, nor any post
+already read in full (no caller reads one).
 """
 from __future__ import annotations
 
 import html as html_lib
 import re
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
 from insight_core.db.repo_posts import (FULL_TEXT_FLAG, FULL_TEXT_RULE_KEY, MOVED_KEY, PAGE_OUTCOME_KEY, PAGE_READ_KEY,
                                         PAGE_TRIES_KEY)
+from insight_core.ingestion import browser as browser_mod
 from insight_core.ingestion.http import HttpError, KindHttp
-from insight_core.ingestion.kinds import embedded_article, parsing, paywall
+from insight_core.ingestion.kinds import bot_wall, embedded_article, parsing, paywall
 from insight_core.utils.addresses import host_of, same_site
 from insight_core.utils.content_fingerprints import normalize_text
 from insight_core.utils.titles import title_key
@@ -43,6 +50,9 @@ PREVIEW_ONLY = "preview_only"
 # taken only when longer than the feed's.
 PAYWALLED = "paywalled"
 PAYWALLED_KEY = "paywalled"
+# The browser met a bot challenge too (0293): a failed try, read again CHALLENGED_APART later, never by the repair.
+CHALLENGED = "challenged"
+CHALLENGED_APART = timedelta(days=7)
 # The outcomes a later rule may change: the repair reads them again once per rule version.
 READ_AGAIN_OUTCOMES = (NOTHING_LONGER, NOT_SAME_ARTICLE, NEEDS_SCRIPT)
 # Same article: a title this short is no evidence ("Update"); SHINGLE_SHARE of the teaser's SHINGLE_WORDS-word
@@ -69,6 +79,8 @@ PAGE_DELAY_S = 2.0
 MAX_PAGE_TRIES = 3
 RETRY_APART = timedelta(days=1)
 RETRY_SLICE = 20
+# An outcome read again later than RETRY_APART (teasers_to_read_again's `waits`).
+RETRY_WAITS = {CHALLENGED: CHALLENGED_APART}
 # Links whose page is not an article: a repository, a paper's abstract page, a thread,
 # a video, a chat message, a tweet.
 NOT_ARTICLE_HOSTS = frozenset({
@@ -202,6 +214,7 @@ class PageRead:
     outcome: str
     article: Optional[Tuple[str, str, Dict[str, Any], Optional[datetime], Optional[str]]] = None
     precision: Optional[str] = None
+    rendered: bool = False     # read as the browser service rendered it (0293)
 
 
 def error_outcome(exc: BaseException) -> str:
@@ -212,10 +225,12 @@ def error_outcome(exc: BaseException) -> str:
     return f"error:{type(exc).__name__}"
 
 
-def with_outcome(post: Dict[str, Any], outcome: str, at: datetime) -> Dict[str, Any]:
-    """The post with its page read's outcome and the rules' version; a page for paying readers marks it paywalled."""
+def with_outcome(post: Dict[str, Any], outcome: str, at: datetime, *, rendered: bool = False) -> Dict[str, Any]:
+    """The post with its page read's outcome (and whether the browser rendered the page) and the rules' version; a page
+    for paying readers marks it paywalled."""
     return {**post, "metadata": {**(post.get("metadata") or {}),
-                                 PAGE_OUTCOME_KEY: {"outcome": outcome, "at": at.isoformat()},
+                                 PAGE_OUTCOME_KEY: {"outcome": outcome, "at": at.isoformat(),
+                                                    **({"rendered": True} if rendered else {})},
                                  FULL_TEXT_RULE_KEY: FULL_TEXT_RULE,
                                  **({PAYWALLED_KEY: True} if outcome == PAYWALLED else {})}}
 
@@ -249,16 +264,51 @@ def _embedded(page: str, current_text: str, needed: int, *, url: str, title: Opt
     return None
 
 
+def read_failed(post: Mapping[str, Any], read: PageRead) -> bool:
+    """Whether a read that took no article is a failed try (read again later): a challenge, or nothing longer for a
+    post with no body at all."""
+    return read.article is None and (read.outcome == CHALLENGED or empty_read_failed(post))
+
+
 async def read_page(http: KindHttp, url: str, current_text: str, *, title: Optional[str] = None,
-                    site: Optional[str] = None) -> PageRead:
+                    site: Optional[str] = None, browser: Any = browser_mod.CONFIGURED) -> PageRead:
     """The article at url and why it was taken or not: FULL with (html, text, fidelity, the page's date, where it
     moved), else NOTHING_LONGER, NOT_SAME_ARTICLE or NEEDS_SCRIPT, each after trying the embedded data. A date after
     now is no date. A redirect stub (under STUB_PAGE_CHARS, naming another address) is followed one hop. `title` and
     `site` feed the same-article test. Raises what the requests raise (ValueError for an HTTP or network error).
+
+    `browser` (default: the configured browser service, None when there is none): a NEEDS_SCRIPT read, or a 403
+    whose body is a bot wall, is read once more as it renders (PageRead.rendered), CHALLENGED when the browser met a
+    challenge too; a browser limiting us raises its limiting HttpError.
     """
+    browser = browser_mod.resolve(browser)
+    try:
+        page, _ = await http.get_text(url)
+    except HttpError as exc:
+        if browser is not None and exc.status == 403 and bot_wall.marker(exc.body):
+            return await _rendered(browser, url, current_text, title=title, site=site)
+        raise
+    read = await _judged(http, page, url, current_text, title=title, site=site)
+    if browser is not None and read.outcome == NEEDS_SCRIPT:
+        return await _rendered(browser, url, current_text, title=title, site=site)
+    return read
+
+
+async def _rendered(browser: Any, url: str, current_text: str, *, title: Optional[str],
+                    site: Optional[str]) -> PageRead:
+    """The page read as the browser renders it, by the same rules; CHALLENGED when it shows a challenge."""
+    try:
+        page, _ = await browser.get_text(url)
+    except browser_mod.Challenged:
+        return PageRead(CHALLENGED, rendered=True)
+    return replace(await _judged(browser, page, url, current_text, title=title, site=site), rendered=True)
+
+
+async def _judged(http: Any, page: str, url: str, current_text: str, *, title: Optional[str],
+                  site: Optional[str]) -> PageRead:
+    """read_page's rules on one fetched page (a redirect stub's hop read through the same `http`)."""
     from insight_core.ingestion.kinds.page_watch import page_dating, stated_precision   # page_watch imports generic_rss
 
-    page, _ = await http.get_text(url)
     html, fidelity = parsing.read_article_page(page, base_url=url)
     text = parsing.strip_html(html)
     moved = parsing.moved_to(page, url) if len(text) < STUB_PAGE_CHARS else None
@@ -341,6 +391,7 @@ TEASER_REASONS = {
     NOTHING_LONGER: "its page held nothing longer",
     PAYWALLED: "for paid subscribers",
     PREVIEW_ONLY: "X gave only the article's opening",
+    CHALLENGED: "its page showed a bot check, even to a browser",
 }
 
 

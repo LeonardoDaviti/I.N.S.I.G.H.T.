@@ -1052,9 +1052,11 @@ class PostsRepository:
                         (post_id,))
 
     def teasers_to_read_again(self, source_id: str, *, now: datetime, max_tries: int, apart: timedelta,
-                              limit: int) -> List[Dict[str, Any]]:
+                              limit: int, waits: Optional[Dict[str, timedelta]] = None) -> List[Dict[str, Any]]:
         """The source's stored teasers whose last page read failed, tried fewer than max_tries times, the last at
-        least `apart` ago; oldest try first. Each as a post the saver writes back in place (date None)."""
+        least `apart` ago (`waits`: longer for a read that ended in one of its outcomes: a challenge's week); oldest
+        try first. Each as a post the saver writes back in place (date None)."""
+        waits = waits or {}
         with db.connection(self.db_url) as conn, conn.cursor() as cur:
             cur.execute(
                 f"""
@@ -1065,11 +1067,14 @@ class PostsRepository:
                    AND NOT metadata ? '{CITES_KEY}'
                    AND metadata -> '{PAGE_TRIES_KEY}' @> '{{"failed": true}}'
                    AND (metadata -> '{PAGE_TRIES_KEY}' ->> 'count')::int < %(max_tries)s
-                   AND (metadata -> '{PAGE_TRIES_KEY}' ->> 'last_at')::timestamptz <= %(before)s
+                   AND (metadata -> '{PAGE_TRIES_KEY}' ->> 'last_at')::timestamptz <= %(now)s - COALESCE(
+                           (SELECT w.wait FROM unnest(%(waited)s::text[], %(waits)s::interval[]) AS w(outcome, wait)
+                             WHERE w.outcome = metadata -> '{PAGE_OUTCOME_KEY}' ->> 'outcome'), %(apart)s::interval)
                  ORDER BY (metadata -> '{PAGE_TRIES_KEY}' ->> 'last_at')::timestamptz, id
                  LIMIT %(limit)s
                 """,
-                {"source": source_id, "max_tries": max_tries, "before": now - apart, "limit": limit},
+                {"source": source_id, "max_tries": max_tries, "now": now, "apart": apart, "limit": limit,
+                 "waited": list(waits), "waits": list(waits.values())},
             )
             return [{"url": row[0], "title": row[1], "content": row[2] or "", "content_html": row[3],
                      "date": None, "media_urls": row[4] or [], "categories": row[5] or [],

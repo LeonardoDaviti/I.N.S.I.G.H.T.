@@ -79,7 +79,8 @@ class TeaserReadAgainTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(post["date"], "the stored date stays")
         self.assertEqual(http.requests, [FEED_URL, url], "the post still in the feed is read once, as a retry")
         self.assertEqual(self.asked, [("s1", {"now": NOW, "max_tries": full_text.MAX_PAGE_TRIES,
-                                              "apart": full_text.RETRY_APART, "limit": full_text.RETRY_SLICE})])
+                                              "apart": full_text.RETRY_APART, "limit": full_text.RETRY_SLICE,
+                                              "waits": full_text.RETRY_WAITS})])
 
     async def test_a_retry_that_fails_again_is_counted(self):
         url = "https://news.example.com/gone-from-the-feed"
