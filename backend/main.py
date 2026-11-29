@@ -2079,6 +2079,8 @@ from insight_core.routers.source_discoveries import router as source_discoveries
 app.include_router(source_discoveries_router)
 from insight_core.routers.discover_main_source import router as discover_main_source_router  # noqa: E402
 app.include_router(discover_main_source_router)
+from insight_core.routers.browser_sessions import router as browser_sessions_router  # noqa: E402
+app.include_router(browser_sessions_router)
 from insight_core.routers.official import router as official_router  # noqa: E402
 app.include_router(official_router)
 from insight_core.routers.data_repairs import router as data_repairs_router  # noqa: E402

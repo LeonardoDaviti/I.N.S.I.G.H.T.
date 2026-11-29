@@ -13,3 +13,6 @@ uvicorn==0.54.0
 psycopg[binary,pool]==3.3.6
 psycopg-pool==3.3.3
 cryptography==50.0.2
+# Issue 0293: the browser login window's WebSocket (noVNC) through the API (uvicorn serves WebSockets with it; the
+# proxy dials the browser service with it)
+websockets==17.4

@@ -318,6 +318,43 @@ class D_Session(unittest.TestCase):
         print("\n  login kept: new container, stop+start, kill+start")
 
 
+class D_Settings(unittest.TestCase):
+    """The settings page's calls (slice 3), after the session tests: pace, the login window, log out."""
+
+    def _vnc_up(self) -> bool:
+        return subprocess.run(["docker", "exec", WEB, "python3", "-c",
+                               f"import urllib.request; urllib.request.urlopen('http://{SVC}:6080/vnc.html', timeout=3)"],
+                              capture_output=True).returncode == 0
+
+    def test_1_the_pace_is_bounded_and_kept_through_a_restart(self):
+        got = call(SVC, "POST", "/pace", {"gap_min": 1, "gap_max": 4, "budget": 99999})
+        self.assertEqual((got["gap_min"], got["gap_max"], got["budget"]), (3.0, 4.0, 2000))
+        sh("docker", "restart", "-t", "2", SVC)
+        wait_up(SVC)
+        got = call(SVC, "GET", "/pace")
+        self.assertEqual((got["gap_min"], got["gap_max"], got["budget"]), (3.0, 4.0, 2000))
+
+    def test_2_the_login_window_is_open_only_while_logging_in(self):
+        self.assertFalse(self._vnc_up())
+        got = call(SVC, "POST", "/session/login_start", {"site": "reddit"})
+        self.assertEqual((got["state"], got["vnc_port"]), ("ok", 6080))
+        deadline = time.monotonic() + 10
+        while not self._vnc_up() and time.monotonic() < deadline:
+            time.sleep(0.3)
+        self.assertTrue(self._vnc_up())
+        self.assertTrue(call(SVC, "GET", "/stats")["login_open"])
+        call(SVC, "POST", "/session/login_end", {"site": "reddit"})
+        time.sleep(1)
+        self.assertFalse(self._vnc_up())
+        self.assertNotIn("chrom", sh("docker", "exec", SVC, "ps", "-eo", "comm"))
+
+    def test_3_log_out_clears_the_login(self):
+        self.assertTrue(call(SVC, "POST", "/session/status", {"site": "reddit"})["logged_in"])
+        self.assertEqual(call(SVC, "POST", "/session/logout", {"site": "reddit"})["state"], "ok")
+        got = call(SVC, "POST", "/session/status", {"site": "reddit"})
+        self.assertEqual((got["state"], got["logged_in"]), ("logged_out", False))
+
+
 class E_Isolation(unittest.TestCase):
     def test_the_running_container(self):
         info = json.loads(sh("docker", "inspect", BUDGET))[0]

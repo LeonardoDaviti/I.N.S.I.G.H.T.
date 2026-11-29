@@ -24,6 +24,10 @@ PAUSE_S = float(os.getenv("BROWSER_PAUSE_S", "3600"))
 MAX_PAUSE_S = 7 * 86400.0
 REPEAT_WINDOW_S = 86400.0      # a limit within a day of the last pause doubles it; later, it starts over
 COUNTERS = ("actions", "requests", "renders", "limited", "challenges", "logouts", "refused")
+# What INSIGHT's settings may set (POST /pace): never faster than a reader, never a runaway budget.
+MIN_GAP_S = 3.0
+MAX_GAP_S = 120.0
+MAX_BUDGET = 2000
 
 
 class Limited(Exception):
@@ -72,6 +76,7 @@ class Pace:
         self.sites: Dict[str, _Site] = {}
         self.counters: Dict[str, Dict[str, int]] = {}     # day -> counter -> n
         self.recent: Dict[str, list] = {}                 # site -> the last action times (the pace test reads them)
+        self.configured: Optional[Dict[str, Any]] = None  # INSIGHT's settings (POST /pace), over the environment's
         self._locks: Dict[str, asyncio.Lock] = {}
         self._load()
 
@@ -88,13 +93,17 @@ class Pace:
         self.sites = {k: _Site(**{f: v for f, v in s.items() if f in _Site.__dataclass_fields__})
                       for k, s in (data.get("sites") or {}).items()}
         self.counters = data.get("counters") or {}
+        settings = data.get("settings") or {}
+        if settings:
+            self.configure(settings.get("gap_min"), settings.get("gap_max"), settings.get("budget"), save=False)
 
     def _save(self) -> None:
         if not self.path:
             return
         days = sorted(self.counters)[-31:]   # a month of daily counters; the backend keeps its own
         data = {"sites": {k: vars(s) for k, s in self.sites.items()},
-                "counters": {d: self.counters[d] for d in days}}
+                "counters": {d: self.counters[d] for d in days},
+                **({"settings": self.configured} if self.configured else {})}
         folder = os.path.dirname(self.path) or "."
         fd, tmp = tempfile.mkstemp(dir=folder, prefix=".pace-")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -112,6 +121,21 @@ class Pace:
         today = self.counters.setdefault(_day(self.clock()), {})
         today[name] = today.get(name, 0) + n
         self._save()
+
+    def configure(self, gap_min: Any = None, gap_max: Any = None, budget: Any = None, *, save: bool = True) -> Dict[str, Any]:
+        """INSIGHT's pace settings, bounded (MIN_GAP_S..MAX_GAP_S between actions, 1..MAX_BUDGET a day); kept in the
+        state file, so a restart keeps them. Returns the pace in force."""
+        low = min(MAX_GAP_S, max(MIN_GAP_S, float(gap_min if gap_min is not None else self.gap[0])))
+        high = min(MAX_GAP_S, max(low, float(gap_max if gap_max is not None else self.gap[1])))
+        self.gap = (low, high)
+        self.budget = min(MAX_BUDGET, max(1, int(budget if budget is not None else self.budget)))
+        self.configured = self.settings()
+        if save:
+            self._save()
+        return self.settings()
+
+    def settings(self) -> Dict[str, Any]:
+        return {"gap_min": self.gap[0], "gap_max": self.gap[1], "budget": self.budget}
 
     def today(self) -> Dict[str, int]:
         return {name: self.counters.get(_day(self.clock()), {}).get(name, 0) for name in COUNTERS}

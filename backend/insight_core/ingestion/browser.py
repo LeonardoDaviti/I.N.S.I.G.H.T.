@@ -27,6 +27,7 @@ from insight_core.ingestion.http import AddressGuard, HttpError, KindHttp
 ENV = "INSIGHT_BROWSER_URL"
 TIMEOUT_S = 300          # a listing scrolls at a reader's pace: minutes, not seconds
 FINAL_URL_HEADER = "x-browser-final-url"
+VNC_PORT = 6080          # the service's noVNC (websockify), only while a login window is open
 
 
 class Challenged(HttpError):
@@ -110,6 +111,42 @@ class BrowserClient:
     async def login_open(self, site: str, address: str) -> Dict[str, Any]:
         self.check(address)
         return await self._call("/session/login_open", {"site": site, "address": address})
+
+    async def login_start(self, site: str) -> Dict[str, Any]:
+        return await self._call("/session/login_start", {"site": site})
+
+    async def login_end(self, site: str) -> Dict[str, Any]:
+        return await self._call("/session/login_end", {"site": site})
+
+    async def logout(self, site: str) -> Dict[str, Any]:
+        return await self._call("/session/logout", {"site": site})
+
+    async def thread(self, site: str, url: str, max_clicks: int, cap: int, top_level: int) -> Dict[str, Any]:
+        self.check(url)
+        return await self._call("/session/thread", {"site": site, "url": url, "max_clicks": max_clicks, "cap": cap,
+                                                    "top_level": top_level})
+
+    async def subscriptions(self, site: str) -> Dict[str, Any]:
+        return await self._call("/session/subscriptions", {"site": site})
+
+    async def pace(self, settings: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        """The service's pace in force; with `settings` ({gap_min, gap_max, budget}) set first (bounded there)."""
+        if settings:
+            return await self._call("/pace", dict(settings))
+        return await self._http.get_json(f"{self.base_url}/pace")
+
+    async def stats(self) -> Dict[str, Any]:
+        """The service's counters today ({today: {actions, requests, renders, limited, challenges, logouts, refused}})."""
+        return await self._http.get_json(f"{self.base_url}/stats")
+
+    def vnc_url(self, path: str) -> str:
+        """The login window's (noVNC) address on the service, only open while logging in."""
+        host = urllib.parse.urlsplit(self.base_url).hostname
+        return f"http://{host}:{VNC_PORT}/{path.lstrip('/')}"
+
+    async def vnc_get(self, path: str) -> Tuple[int, Dict[str, str], bytes]:
+        return await self._http.get_bytes(self.vnc_url(path))
+
 
 
 _DEFAULT: Dict[str, Optional[BrowserClient]] = {}

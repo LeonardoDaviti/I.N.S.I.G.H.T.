@@ -1,18 +1,20 @@
 """The browser service's sessions as INSIGHT knows them (0293): browser_sessions, one row a site.
 
-Written by the session kinds' rounds (kinds/reddit.py): logged in or not and as whom, when checked, the login
-cookie's days left, the last error, the pause the service set. Read by the next round first (a paused or logged-out
-site does nothing) and, from slice 3, by the settings page ("Reddit: logged in as ..." / "log in again").
+Written by the session kinds' rounds (kinds/reddit.py) and the settings page's actions (services/browser_sessions):
+logged in or not and as whom, when checked, the login cookie's days left, the last error, the pause the service set,
+and while a login is open its window's proxy token. Read by the next round first (a paused or logged-out site does
+nothing) and by the settings page ("Reddit: logged in as ..." / "log in again").
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 
 from insight_core.db import database as db
 
-COLUMNS = ("logged_in", "account", "checked_at", "cookie_days_left", "last_error", "paused_until", "pause_reason")
+COLUMNS = ("logged_in", "account", "checked_at", "cookie_days_left", "last_error", "paused_until", "pause_reason",
+           "login_token", "login_until")
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,8 @@ class SessionState:
     last_error: Optional[str] = None
     paused_until: Optional[datetime] = None
     pause_reason: Optional[str] = None
+    login_token: Optional[str] = None     # the login window's proxy token, only while a login is open (slice 3)
+    login_until: Optional[datetime] = None
 
 
 class BrowserSessionsRepository:
@@ -53,3 +57,18 @@ class BrowserSessionsRepository:
         found = self.get(site)
         assert found is not None
         return found
+
+    def by_login_token(self, token: str) -> Optional[SessionState]:
+        """The session whose login window is open with this token (and not past its time), else None."""
+        if not token:
+            return None
+        with db.connection(self.db_url) as conn, conn.cursor() as cur:
+            cur.execute(f"""SELECT site, {', '.join(COLUMNS)} FROM browser_sessions
+                             WHERE login_token = %s AND login_until > now()""", (token,))
+            row = cur.fetchone()
+        return SessionState(*row) if row else None
+
+    def all(self) -> List[SessionState]:
+        with db.connection(self.db_url) as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT site, {', '.join(COLUMNS)} FROM browser_sessions ORDER BY site")
+            return [SessionState(*row) for row in cur.fetchall()]

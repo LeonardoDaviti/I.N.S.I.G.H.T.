@@ -595,6 +595,34 @@ export interface MarkxTokenCreated extends MarkxTokenView {
   token: string;
 }
 
+/** 0293: a site read through the owner's own browser session (GET /api/browser's sites[]). */
+export interface BrowserSessionRow {
+  site: string;
+  label: string;
+  logged_in: boolean;
+  account: string | null;
+  checked_at: string | null;
+  cookie_days_left: number | null;
+  last_error: string | null;
+  paused_until: string | null;
+  pause_reason: string | null;
+  login: { open: boolean; until: string | null; vnc: string | null };
+}
+
+export interface BrowserPace {
+  gap_min: number;
+  gap_max: number;
+  budget: number;
+}
+
+/** GET /api/browser (404 when the browser service is not configured). */
+export interface BrowserSessionsView {
+  sites: BrowserSessionRow[];
+  pace: BrowserPace;
+  today: Record<string, number> | null;
+  service_error: string | null;
+}
+
 export type TelegramLoginStep = { stage: 'code' } | { stage: 'password' } | { stage: 'done'; account: string };
 
 export interface SourceHealthRow {
@@ -1464,6 +1492,12 @@ export function createApi() {
     telegramLoginPassword: (password: string) =>
       request<TelegramLoginStep>('/api/credentials/telegram/login/password', { method: 'POST', body: { password } }),
     telegramLoginCancel: () => request<{ stage: null }>('/api/credentials/telegram/login/cancel', { method: 'POST' }),
+    getBrowserSessions: () => request<BrowserSessionsView>('/api/browser'),
+    browserSessionAction: (site: string, action: 'check' | 'login/start' | 'login/end' | 'logout') =>
+      request<BrowserSessionRow>(`/api/browser/${enc(site)}/${action}`, { method: 'POST' }),
+    browserLoginOpen: (site: string, address: string) =>
+      request<BrowserSessionRow>(`/api/browser/${enc(site)}/login/open`, { method: 'POST', body: { address } }),
+    setBrowserPace: (pace: Partial<BrowserPace>) => request<BrowserPace>('/api/browser/pace', { method: 'PUT', body: pace }),
     getMarkxToken: () => request<MarkxTokenView>('/api/markx/token'),
     createMarkxToken: () => request<MarkxTokenCreated>('/api/markx/token', { method: 'POST' }),
     getMarkxOn: () => request<{ on: boolean }>('/api/markx/on'),

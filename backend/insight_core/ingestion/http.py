@@ -485,6 +485,11 @@ class KindHttp:
         it all, to MAX_BODY_BYTES."""
         return await self._in_thread(self._get_conditional_sync, url, validators, max_bytes)
 
+    async def get_bytes(self, url: str, *, max_bytes: Optional[int] = None) -> Tuple[int, Dict[str, str], bytes]:
+        """GET url as it came: (status, lower-cased headers, body bytes), an HTTP error answer included (the browser
+        login window's files, proxied as they are). Raises HttpError for a network failure."""
+        return await self._in_thread(self._get_bytes_sync, url, max_bytes)
+
     async def get_json(self, url: str, *, user_agent: Optional[str] = None) -> Any:
         body, _ = await self.get_text(url, user_agent=user_agent)
         return json.loads(body)
@@ -543,6 +548,19 @@ class KindHttp:
                 body = read_capped(response, body_cap(max_bytes), url)
                 headers = {key.lower(): value for key, value in response.headers.items()}
                 return body.decode("utf-8", errors="replace"), headers
+
+    def _get_bytes_sync(self, url: str, max_bytes: Optional[int]) -> Tuple[int, Dict[str, str], bytes]:
+        _web(url)
+        request = urllib.request.Request(url, headers={"User-Agent": self.user_agent, "Accept": "*/*"})
+        try:
+            with _classified("fetching", url):
+                with self._open(request) as response:
+                    headers = {key.lower(): value for key, value in response.headers.items()}
+                    return response.status, headers, read_capped(response, body_cap(max_bytes), url)
+        except HttpError as exc:
+            if exc.status is None:
+                raise
+            return exc.status, {}, (exc.body or "").encode("utf-8")
 
     def _get_start_sync(self, url: str, max_bytes: int) -> Tuple[bytes, str]:
         _web(url)

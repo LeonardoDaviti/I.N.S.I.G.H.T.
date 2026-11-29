@@ -279,3 +279,42 @@ class FakeBrowser(BrowserClient):
         self.check(address)
         self.calls.append(("login_open", site, address))
         return self._next(self.logins)
+
+    # the settings page's calls (slice 3): `scripted` {name: answer}, default {"state": "ok"}
+    def _scripted(self, name: str, *args) -> dict:
+        self.calls.append((name, *args))
+        answer = getattr(self, "scripted", {}).get(name, {"state": "ok"})
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer(*args) if callable(answer) else answer
+
+    async def login_start(self, site: str) -> dict:
+        return self._scripted("login_start", site)
+
+    async def login_end(self, site: str) -> dict:
+        return self._scripted("login_end", site)
+
+    async def logout(self, site: str) -> dict:
+        return self._scripted("logout", site)
+
+    async def pace(self, settings=None) -> dict:
+        if settings:
+            self.pace_set = dict(settings)
+        return self._scripted("pace", dict(settings or {})) if settings else {
+            "state": "ok", **getattr(self, "pace_set", {"gap_min": 3.0, "gap_max": 5.0, "budget": 300})}
+
+    async def stats(self) -> dict:
+        return self._scripted("stats")
+
+    async def vnc_get(self, path: str):
+        self.calls.append(("vnc_get", path))
+        return 200, {"content-type": "text/html"}, f"<html>noVNC {path}</html>".encode()
+
+    async def thread(self, site: str, url: str, max_clicks: int, cap: int, top_level: int) -> dict:
+        self.check(url)
+        self.calls.append(("thread", site, url, max_clicks, cap, top_level))
+        return self._next(getattr(self, "threads", []))
+
+    async def subscriptions(self, site: str) -> dict:
+        self.calls.append(("subscriptions", site))
+        return self._next(getattr(self, "subs", []))

@@ -10,7 +10,9 @@ and `actions` (what the reader did) for this call, and `state`: ok, limited (wit
   POST /session/status {site}                    -> {logged_in, as, checked_at, cookie_days_left, ...}
   POST /session/listing {site, url, known_ids, max_scrolls} -> {records, stopped_at_known, scrolls, ...}
   POST /session/login_open {site, address}       -> {logged_in, now_at, title, ...}  (a pasted magic link)
-  POST /session/login_start {site} / login_end {site}: the login window over noVNC (only while logging in)
+  POST /session/login_start {site} / login_end {site}: the login window over noVNC (port 6080, only while logging in)
+  POST /session/logout {site}                    -> the profile's cookies cleared
+  GET  /pace / POST /pace {gap_min, gap_max, budget} -> the pace in force (INSIGHT's settings, bounded)
 
 Stdlib only until a session opens (Playwright is imported then), so the idle service is one small Python process.
 """
@@ -45,6 +47,8 @@ _TO_BOTTOM_JS = "() => Math.max(600, document.documentElement.scrollHeight - win
 pace = pace_mod.Pace(STATE if os.path.isdir(os.path.dirname(STATE) or ".") else None)
 sessions = session.Sessions()
 _vnc: List[subprocess.Popen] = []
+LOGIN_WINDOW_S = int(os.getenv("BROWSER_LOGIN_WINDOW_S", "900"))   # a login window closes itself after this
+_login_closer: Optional[asyncio.TimerHandle] = None
 
 
 class Call:
@@ -298,7 +302,31 @@ async def do_login_start(body: Dict[str, Any]) -> Dict[str, Any]:
                                       "-nopw", "-quiet"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         _vnc.append(subprocess.Popen(["websockify", "--web", "/usr/share/novnc", "6080", "localhost:5900"],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-    return call.answer("ok", vnc="/vnc.html", vnc_port=6080)
+    global _login_closer
+    if _login_closer is not None:
+        _login_closer.cancel()
+    _login_closer = asyncio.get_running_loop().call_later(
+        LOGIN_WINDOW_S, lambda: asyncio.ensure_future(do_login_end({"site": site.name})))
+    return call.answer("ok", vnc="/vnc.html", vnc_port=6080, open_for_s=LOGIN_WINDOW_S)
+
+
+async def do_logout(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Log the site's session out: its profile's cookies cleared (the login goes with them), the window closed."""
+    call = Call()
+    try:
+        site = _site(body)
+    except guard.Refused as exc:
+        return call.answer("refused", error=str(exc))
+    _stop_vnc()
+    async with sessions.opened(site) as context:
+        await context.clear_cookies()
+    return call.answer("ok", logged_in=False)
+
+
+def _stop_vnc() -> None:
+    while _vnc:
+        proc = _vnc.pop()
+        proc.terminate()
 
 
 async def do_login_end(body: Dict[str, Any]) -> Dict[str, Any]:
@@ -307,9 +335,7 @@ async def do_login_end(body: Dict[str, Any]) -> Dict[str, Any]:
         site = _site(body)
     except guard.Refused as exc:
         return call.answer("refused", error=str(exc))
-    while _vnc:
-        proc = _vnc.pop()
-        proc.terminate()
+    _stop_vnc()
     await sessions.close(site)
     return call.answer("ok")
 
@@ -320,8 +346,16 @@ async def do_health(_: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "today": pace.today()}
 
 
+async def do_pace(body: Dict[str, Any]) -> Dict[str, Any]:
+    """GET: the pace in force; POST {gap_min, gap_max, budget}: INSIGHT's settings, bounded (pace.configure)."""
+    if body:
+        return {"state": "ok", **pace.configure(body.get("gap_min"), body.get("gap_max"), body.get("budget"))}
+    return {"state": "ok", **pace.settings()}
+
+
 async def do_stats(_: Dict[str, Any]) -> Dict[str, Any]:
-    return {"today": pace.today(), "sites": {name: pace.state(name) for name in sorted(pace.sites)},
+    return {"today": pace.today(), "pace": pace.settings(), "login_open": any(p.poll() is None for p in _vnc),
+            "sites": {name: pace.state(name) for name in sorted(pace.sites)},
             "recent_actions": {name: times[-20:] for name, times in pace.recent.items()}}
 
 
@@ -329,7 +363,8 @@ ROUTES: Dict[tuple, Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = {
     ("GET", "/health"): do_health, ("GET", "/stats"): do_stats, ("POST", "/render"): do_render,
     ("POST", "/session/status"): do_status, ("POST", "/session/listing"): do_listing,
     ("POST", "/session/login_open"): do_login_open, ("POST", "/session/login_start"): do_login_start,
-    ("POST", "/session/login_end"): do_login_end,
+    ("POST", "/session/login_end"): do_login_end, ("POST", "/session/logout"): do_logout,
+    ("GET", "/pace"): do_pace, ("POST", "/pace"): do_pace,
 }
 
 
