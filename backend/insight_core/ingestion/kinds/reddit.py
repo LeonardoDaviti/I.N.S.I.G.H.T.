@@ -1,23 +1,38 @@
 """reddit_subreddit: a subreddit given as a bare r/<sub> handle or any /r/<sub> address (its old .rss feed too).
 
-Reddit refuses unregistered reads (0242), so the kind uses its OAuth API with the owner's registered "script" app
-(client_credentials) and a User-Agent naming the owner's account: live reads /r/<sub>/new, archive pages
-/r/<sub>/top?t=all by `after`. Credentials come from Connections (provider "reddit"); without them, or refused, the
-kind is unavailable, never backoff. The token is kept per process and renewed TOKEN_MARGIN_S before expiry or once on
-a 401. Spacing is a host floor (gates.HOST_FLOORS).
+Two transports, one kind:
+
+- the owner's browser session (0293), whenever the browser service is configured (ingestion/browser.py): a round
+  first checks the session (logged out: the round stops, and the site until the owner logs in again; paused: nothing
+  is asked), then reads the subreddit's "new" page as a reader scrolls it, stopping at the first post already stored
+  (a new subreddit's first round scrolls FIRST_ROUND_SCROLLS: a few days). Each record is a post as every kind's:
+  title, address = its permalink, author (Reddit's own "submitted by" footer, as its feed wrote it), published time,
+  body HTML made safe (parsing.safe_fragment), media; metadata.reddit {points, comments, flair, type, domain, ...}
+  and one sighting in metadata.sightings, which a later save adds to (repo_posts), never a second post. The session's
+  state is kept in browser_sessions (db/repo_browser_sessions.py).
+- else Reddit's OAuth API with the owner's registered "script" app (client_credentials) and a User-Agent naming the
+  owner's account (0242): live reads /r/<sub>/new, archive pages /r/<sub>/top?t=all by `after`. Credentials come
+  from Connections (provider "reddit"); without them, or refused, the kind is unavailable, never backoff. The token is
+  kept per process and renewed TOKEN_MARGIN_S before expiry or once on a 401.
+
+Spacing is a host floor (gates.HOST_FLOORS); the browser service keeps the reader's pace on top of it.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import html as html_lib
 import json
 import time
 import urllib.parse
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from insight_core.ingestion import browser as browser_mod
 from insight_core.ingestion.credentials import CONNECTIONS_HINT, CredentialProvider
 from insight_core.ingestion.http import HttpError, KindHttp
 from insight_core.ingestion.kinds import parsing
+from insight_core.utils.post_fields import SIGHTINGS_KEY
 from insight_core.ingestion.kinds.base import (
     ArchivePage,
     BaseKind,
@@ -41,6 +56,16 @@ REFUSED_CREDENTIALS = (f"Reddit refused the app's credentials: check the client 
                        f"{CONNECTIONS_HINT}")
 
 REDDIT_PROFILE = PolitenessProfile(concurrency_pool="host-lock", page_delay_s=2, requires="reddit_creds")
+
+# The browser session (0293)
+SESSION_SITE = "reddit"
+PAGE_ORIGIN = "https://www.reddit.com"
+FIRST_ROUND_SCROLLS = 8      # a never-read subreddit: 8 scrolls = 77 posts = 3.5 days of r/selfhosted (lab)
+ROUND_SCROLLS = 8            # a round scrolls only while every post is new, at most this far
+KNOWN_IDS = 100              # the stored posts a round may stop at
+LOGGED_OUT_RECHECK = timedelta(hours=6)   # a logged-out site is asked again at most this often (or after a login)
+LOG_IN_AGAIN = f"Reddit's session is logged out: log in again in {CONNECTIONS_HINT}"
+SELF_TYPES = frozenset({"text", "multi_media"})
 
 _POST_URL_PREFIXES = ("https://reddit.com", "https://www.reddit.com", "http://reddit.com", "http://www.reddit.com")
 
@@ -97,17 +122,91 @@ def listing_posts(subreddit: str, body: Any) -> Tuple[List[Dict[str, Any]], Opti
     return posts, data.get("after")
 
 
+def _count(value: Any) -> Optional[int]:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _created(value: Any) -> Optional[datetime]:
+    """A record's created-timestamp ("2026-11-29T16:16:52.052000+0000")."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if len(text) > 5 and text[-5] in "+-" and text[-3] != ":":
+        text = f"{text[:-2]}:{text[-2:]}"
+    try:
+        found = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+
+
+def _footer(author: Optional[str], target: str, thread: str) -> str:
+    """Reddit's own item footer, as its feed wrote it: whose post (post_parts reads the author from it) and the page
+    it shares (link_post_target); the reader never shows it (post_fields.body_without_feed_lines)."""
+    who = html_lib.escape(author or "[deleted]", quote=True)
+    return (f' submitted by <a href="https://www.reddit.com/user/{who}"> /u/{who} </a> <br/>'
+            f' <span><a href="{html_lib.escape(target, quote=True)}">[link]</a></span>'
+            f' <span><a href="{html_lib.escape(thread, quote=True)}">[comments]</a></span>')
+
+
+def record_post(record: Mapping[str, Any], *, seen_at: datetime, seen_on: str) -> Optional[Dict[str, Any]]:
+    """A listing record (the browser service's reddit_listing.js) as a post, with its sighting; None for an ad or a
+    record with no permalink."""
+    permalink = str(record.get("permalink") or "")
+    if record.get("promoted") or not permalink.startswith("/r/"):
+        return None
+    subreddit = str(record.get("subreddit") or "").removeprefix("r/")
+    thread = f"{PAGE_ORIGIN}{permalink}"
+    kind = str(record.get("type") or "")
+    link = str(record.get("link") or "")
+    target = thread if kind in SELF_TYPES or not link.startswith(("http://", "https://")) else link
+    author = record.get("author") or None
+    body = parsing.safe_fragment(record.get("body_html"), base_url=PAGE_ORIGIN)
+    points, comments = _count(record.get("score")), _count(record.get("comments"))
+    flair = record.get("flair") or None
+    media = [m for m in record.get("media") or [] if isinstance(m, str) and m.startswith("https://")
+             and ".m3u8" not in m.split("?", 1)[0]]
+    return {
+        "platform": "reddit",
+        "source": f"r/{subreddit}",
+        "url": f"https://reddit.com{permalink}",          # the address the feed and the API stored: one post
+        "external_id": str(record.get("id") or "").removeprefix("t3_") or None,
+        "title": record.get("title") or "",
+        "content": record.get("body_text") or record.get("title") or "",
+        "content_html": f"{body}{_footer(author, target, thread)}",
+        "date": _created(record.get("created")),
+        "media_urls": media,
+        "categories": [subreddit] + ([flair] if flair else []),
+        "metadata": {
+            "reddit": {"points": points, "comments": comments, "flair": flair, "type": kind or None,
+                       "domain": record.get("domain") or None, "link": link or None, "author": author,
+                       "subreddit": subreddit, "nsfw": bool(record.get("nsfw"))},
+            SIGHTINGS_KEY: [{"points": points, "comments": comments, "seen_at": seen_at.isoformat(),
+                             "seen_on": seen_on}],
+        },
+    }
+
+
 class RedditKind(BaseKind):
     name = "reddit_subreddit"
     available_basis = "listing_cap"
     profile = REDDIT_PROFILE
 
     def __init__(self, http: KindHttp, *, credentials: Optional[CredentialProvider] = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, browser: Any = browser_mod.CONFIGURED,
+                 sessions: Any = None, known_ids: Optional[Callable[[str, int], Sequence[str]]] = None,
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.http = http
         self.credentials = credentials
         self.clock = clock
         self._token: Optional[Tuple[str, float, str]] = None   # (token, expires at on clock, the client id it is for)
+        self.browser = browser          # the browser service's client (default: the configured one, else none)
+        self.sessions = sessions        # BrowserSessionsRepository: the session's kept state
+        self.known_ids = known_ids      # (source id, limit) -> the source's newest stored posts' ids
+        self.now = now
 
     def _provider(self) -> CredentialProvider:
         if self.credentials is None:
@@ -176,10 +275,63 @@ class RedditKind(BaseKind):
     # ------------------------------------------------------------------ reads
 
     async def fetch_latest(self, source: Source, limit: int) -> List[Dict[str, Any]]:
+        browser = browser_mod.resolve(self.browser)
+        if browser is not None:
+            return await self._session_round(browser, source)
         subreddit = subreddit_name(str(source["handle_or_url"]))
         posts, _ = listing_posts(subreddit, await self._get(f"/r/{subreddit}/new",
                                                             {"limit": str(max(1, min(limit, LISTING_LIMIT)))}))
         return posts[:limit]
+
+    # ------------------------------------------------------------------ the browser session (0293)
+
+    async def _record(self, **fields: Any) -> None:
+        if self.sessions is not None:
+            await asyncio.to_thread(self.sessions.record, SESSION_SITE, **fields)
+
+    async def _stopped(self, answer: Mapping[str, Any], browser: Any, what: str) -> None:
+        """A round's answer that is no reading: a pause kept and the limiting error raised; logged out kept and
+        the round stopped (unavailable, never backoff)."""
+        state = answer.get("state")
+        now = self.now()
+        if state in ("limited", "challenged"):
+            until = datetime.fromtimestamp(float(answer.get("until") or now.timestamp()), timezone.utc)
+            reason = str(answer.get("reason") or state)
+            await self._record(paused_until=until, pause_reason=reason, last_error=f"{what}: {reason}")
+            raise browser_mod.BrowserLimited(f"Reddit paused until {until.isoformat()} ({reason})",
+                                             until=until.timestamp(), reason=reason, now=now.timestamp())
+        if state == "logged_out" or answer.get("logged_in") is False:
+            await self._record(logged_in=False, checked_at=now, last_error=f"{what}: logged out")
+            raise KindUnavailable(LOG_IN_AGAIN)
+        if state != "ok":
+            await self._record(last_error=f"{what}: {state} {answer.get('error') or ''}".strip())
+            raise HttpError(f"Reddit's browser session: {state} ({answer.get('error') or what})")
+
+    async def _session_round(self, browser: Any, source: Source) -> List[Dict[str, Any]]:
+        now = self.now()
+        kept = await asyncio.to_thread(self.sessions.get, SESSION_SITE) if self.sessions is not None else None
+        if kept is not None and kept.paused_until is not None and kept.paused_until > now:
+            raise KindUnavailable(f"Reddit is paused until {kept.paused_until.isoformat()} ({kept.pause_reason})")
+        if (kept is not None and not kept.logged_in and kept.checked_at is not None
+                and now - kept.checked_at < LOGGED_OUT_RECHECK):
+            raise KindUnavailable(LOG_IN_AGAIN)
+        status = await browser.session_status(SESSION_SITE)
+        await self._stopped(status, browser, "session")
+        await self._record(logged_in=True, account=status.get("as"), checked_at=now,
+                           cookie_days_left=status.get("cookie_days_left"), last_error=None, paused_until=None,
+                           pause_reason=None)
+        subreddit = subreddit_name(str(source["handle_or_url"]))
+        known: Sequence[str] = []
+        if self.known_ids is not None and source.get("id"):
+            known = await asyncio.to_thread(self.known_ids, str(source["id"]), KNOWN_IDS)
+        page = f"{PAGE_ORIGIN}/r/{subreddit}/new/"
+        answer = await browser.listing(SESSION_SITE, page, [f"t3_{k}" for k in known],
+                                       ROUND_SCROLLS if known else FIRST_ROUND_SCROLLS)
+        await self._stopped(answer, browser, "listing")
+        seen_on = f"r/{subreddit}/new"
+        posts = [post for record in answer.get("records") or []
+                 if (post := record_post(record, seen_at=now, seen_on=seen_on)) is not None]
+        return posts
 
     async def inspect(self, source: Source) -> Inspection:
         # The listing endpoints stop at ~250 items regardless of the subreddit's real size.

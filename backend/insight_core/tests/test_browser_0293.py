@@ -5,6 +5,12 @@ Slice 1, full text: a "needs script" read is rendered once and taken in full; a 
 challenge is stored as challenged (a failed try, not read again for 7 days); 404/402/451, paywalled and plain 403
 pages are never rendered, nor a post already full; a private address is refused before the browser is asked; a
 limited browser is the HTTP client's limiting error; without the browser configured nothing changes.
+
+Slice 2, Reddit through the session: the listing records of fixtures/reddit/listing_records.json (the same records the
+service's own tests read back from a page) become posts with author, points, comments, flair, type, safe body HTML
+and media; a round sends the stored ids and a new subreddit scrolls further; a post seen again gains a sighting and
+its latest points, never a second row; a limited, budget-spent or logged-out answer stops the round and the next
+round asks nothing.
 """
 from __future__ import annotations
 
@@ -20,11 +26,14 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 import psycopg
 
+from insight_core.db.repo_browser_sessions import BrowserSessionsRepository
 from insight_core.db.repo_posts import FULL_TEXT_FLAG, PAGE_OUTCOME_KEY, PAGE_TRIES_KEY, PostsRepository
 from insight_core.ingestion import browser as browser_mod, full_text
 from insight_core.ingestion.browser import BrowserClient, BrowserLimited
 from insight_core.ingestion.http import AddressGuard, AddressNotAllowed, HttpError
-from insight_core.ingestion.kinds import bot_wall
+from insight_core.ingestion.kinds import bot_wall, reddit
+from insight_core.ingestion.kinds.base import KindUnavailable
+from insight_core.ingestion.schedule import availability_from_env
 from insight_core.ingestion.kinds.generic_rss import GenericRssKind
 from insight_core.tests._db import db_url, delete_scratch_sources, insert_scratch_source, requires_test_db
 from insight_core.tests._kind_fakes import FakeBrowser, FakeHttp
@@ -225,6 +234,191 @@ class ChallengedWaitsAWeek(unittest.TestCase):
             self.source_id, now=NOW, max_tries=full_text.MAX_PAGE_TRIES, apart=full_text.RETRY_APART,
             limit=full_text.RETRY_SLICE, waits=full_text.RETRY_WAITS)]
         self.assertEqual(sorted(due), [f"{base}/403-2-days", f"{base}/challenged-8-days"])
+
+
+RECORDS = json.loads((Path(__file__).parent / "fixtures" / "reddit" / "listing_records.json").read_text())["records"]
+SUB = "r/examplesub"
+
+
+def _status(**fields) -> dict:
+    return {"state": "ok", "logged_in": True, "as": "test_reader", "checked_at": NOW.timestamp(),
+            "cookie_days_left": 180.5, "requests": 1, "actions": 1, **fields}
+
+
+def _listing(records, **fields) -> dict:
+    return {"state": "ok", "records": records, "stopped_at_known": False, "scrolls": 2, "requests": 44, "actions": 3,
+            **fields}
+
+
+def _scored(record: dict, points: int, comments: int) -> dict:
+    return {**record, "score": str(points), "comments": str(comments)}
+
+
+class RecordsArePosts(unittest.TestCase):
+    """reddit.record_post: a listing record as a post of the same shape as every kind's."""
+
+    def test_a_text_post(self):
+        post = reddit.record_post(RECORDS[1], seen_at=NOW, seen_on="r/examplesub/new")
+        self.assertEqual(post["url"], "https://reddit.com/r/examplesub/comments/ex6/how_we_run_the_example_model_a/")
+        self.assertEqual((post["external_id"], post["title"], post["date"]),
+                         ("ex6", "How we run the example model at home", datetime(2026, 11, 29, 15, 42, 35, 469000,
+                                                                                    tzinfo=timezone.utc)))
+        html = post["content_html"]
+        for kept in ("<ul><li>first way</li>", "<pre><code>run --model example-7b", "<table><thead><tr><th>setup",
+                     '<a href="https://docs.example.org/run">the docs page</a>'):
+            self.assertIn(kept, html)
+        for gone in ("<script", "window.x", "onclick", "<object", "slot=", "<div"):
+            self.assertNotIn(gone, html)
+        meta = post["metadata"]["reddit"]
+        self.assertEqual((meta["points"], meta["comments"], meta["flair"], meta["type"], meta["author"]),
+                         (95, 75, "Question | Help", "text", "reader_six"))
+        self.assertEqual(post["metadata"]["sightings"], [{"points": 95, "comments": 75, "seen_at": NOW.isoformat(),
+                                                          "seen_on": "r/examplesub/new"}])
+        self.assertEqual(post["categories"], ["examplesub", "Question | Help"])
+
+    def test_a_link_post_shares_its_page_and_keeps_its_media(self):
+        post = reddit.record_post(RECORDS[0], seen_at=NOW, seen_on="r/examplesub/new")
+        from insight_core.utils.post_fields import link_post_target
+        from insight_core.utils.post_links import reddit_author
+        self.assertEqual(link_post_target(post["content_html"]), "https://huggingface.co/example-org/example-7")
+        self.assertEqual(reddit_author(post["content_html"]), "reader_seven")
+        self.assertEqual(post["media_urls"], ["https://preview.redd.it.invalid/thumb7.png?width=140"])
+        self.assertEqual(post["metadata"]["reddit"]["domain"], "huggingface.co")
+
+    def test_an_ad_is_no_post(self):
+        self.assertIsNone(reddit.record_post({**RECORDS[0], "promoted": True}, seen_at=NOW, seen_on="x"))
+
+    def test_the_browser_needs_no_reddit_app(self):
+        from insight_core.ingestion.credentials import MappingCredentials
+        self.assertIsNone(availability_from_env({"INSIGHT_BROWSER_URL": "http://browser:8790"},
+                                                credentials=MappingCredentials()).reddit_reason)
+        self.assertEqual(availability_from_env({}, credentials=MappingCredentials()).reddit_reason,
+                         reddit.NO_CREDENTIALS)
+
+
+@requires_test_db
+class SubredditRounds(unittest.IsolatedAsyncioTestCase):
+    """RedditKind.fetch_latest through a fake session, its posts saved by the real upsert."""
+
+    def setUp(self):
+        self.url = db_url()
+        self.repo = PostsRepository(self.url)
+        self.sessions = BrowserSessionsRepository(self.url)
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            delete_scratch_sources(cur)
+            cur.execute("DELETE FROM browser_sessions")
+            self.source_id = insert_scratch_source(cur, platform="reddit")
+            conn.commit()
+        self.source = {"id": self.source_id, "platform": "reddit", "handle_or_url": SUB, "settings": {}}
+        self.clock = [NOW]
+
+    def tearDown(self):
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            delete_scratch_sources(cur)
+            cur.execute("DELETE FROM browser_sessions")
+            conn.commit()
+
+    def _kind(self, browser: FakeBrowser) -> reddit.RedditKind:
+        return reddit.RedditKind(FakeHttp(), browser=browser, sessions=self.sessions,
+                                 known_ids=self.repo.recent_external_ids, now=lambda: self.clock[0])
+
+    def _save(self, posts: list) -> list:
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            saved = [self.repo.upsert_post(cur, post, self.source_id) for post in posts]
+            conn.commit()
+        return saved
+
+    def _rows(self) -> dict:
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            cur.execute("""SELECT p.external_id, p.metadata, p.content_html, pp.author FROM posts p
+                           LEFT JOIN post_parts pp ON pp.post_id = p.id WHERE p.source_id = %s""", (self.source_id,))
+            return {row[0]: {"metadata": row[1], "html": row[2], "author": row[3]} for row in cur.fetchall()}
+
+    async def test_a_round_then_an_overlapping_round(self):
+        first = FakeBrowser(statuses=[_status()], listings=[_listing(RECORDS[2:])])
+        posts = await self._kind(first).fetch_latest(self.source, 50)
+        self.assertEqual(first.calls[1], ("listing", "reddit", "https://www.reddit.com/r/examplesub/new/", [],
+                                          reddit.FIRST_ROUND_SCROLLS))
+        self.assertEqual([inserted for _, inserted in self._save(posts)], [True] * 5)
+        rows = self._rows()
+        self.assertEqual(rows["ex4"]["author"], "reader_four")
+        self.assertEqual(rows["ex4"]["metadata"]["reddit"]["points"], 23)
+        self.assertEqual(self.sessions.get("reddit").account, "test_reader")
+
+        # 2.5 h later: one new post on top, the known ones with more points; the service stopped at the first known
+        self.clock[0] = NOW + timedelta(hours=2, minutes=30)
+        again = [RECORDS[1], _scored(RECORDS[2], 52, 14), _scored(RECORDS[3], 30, 9)]
+        second = FakeBrowser(statuses=[_status()], listings=[_listing(again, stopped_at_known=True, scrolls=0)])
+        posts = await self._kind(second).fetch_latest(self.source, 50)
+        listing = second.calls[1]
+        self.assertEqual(listing[4], reddit.ROUND_SCROLLS)
+        self.assertEqual(set(listing[3]), {"t3_ex5", "t3_ex4", "t3_ex3", "t3_ex2", "t3_ex1"})
+        self.assertEqual([inserted for _, inserted in self._save(posts)], [True, False, False])
+        rows = self._rows()
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows["ex5"]["metadata"]["reddit"]["points"], 52)
+        self.assertEqual([s["points"] for s in rows["ex5"]["metadata"]["sightings"]], [40, 52])
+        self.assertEqual([s["points"] for s in rows["ex3"]["metadata"]["sightings"]], [310])   # not seen again
+
+    async def test_a_post_seen_three_times_has_three_sightings_and_one_row(self):
+        for hours, points in ((0, 95), (3, 120), (6, 160)):
+            self.clock[0] = NOW + timedelta(hours=hours)
+            browser = FakeBrowser(statuses=[_status()], listings=[_listing([_scored(RECORDS[1], points, points // 2)])])
+            self._save(await self._kind(browser).fetch_latest(self.source, 50))
+        self._save(await self._kind(browser).fetch_latest(self.source, 50))   # the same sighting saved twice
+        rows = self._rows()
+        self.assertEqual(list(rows), ["ex6"])
+        meta = rows["ex6"]["metadata"]
+        self.assertEqual((meta["reddit"]["points"], meta["reddit"]["comments"]), (160, 80))
+        self.assertEqual([(s["points"], s["seen_at"]) for s in meta["sightings"]],
+                         [(95, NOW.isoformat()), (120, (NOW + timedelta(hours=3)).isoformat()),
+                          (160, (NOW + timedelta(hours=6)).isoformat())])
+        self.assertIn("<table>", rows["ex6"]["html"])
+        self.assertNotIn("<script", rows["ex6"]["html"])
+
+    async def test_a_limited_answer_stops_the_round_and_the_next_asks_nothing(self):
+        until = (NOW + timedelta(hours=1)).timestamp()
+        browser = FakeBrowser(statuses=[_status()], listings=[{"state": "limited", "until": until, "reason": "429",
+                                                               "records": [], "requests": 3, "actions": 1}])
+        with self.assertRaises(BrowserLimited) as raised:
+            await self._kind(browser).fetch_latest(self.source, 50)
+        self.assertTrue(raised.exception.limiting)
+        kept = self.sessions.get("reddit")
+        self.assertEqual((kept.paused_until.timestamp(), kept.pause_reason), (until, "429"))
+        idle = FakeBrowser(statuses=[_status()], listings=[_listing(RECORDS)])
+        self.clock[0] = NOW + timedelta(minutes=30)
+        with self.assertRaises(KindUnavailable):
+            await self._kind(idle).fetch_latest(self.source, 50)
+        self.assertEqual(idle.calls, [])
+        self.clock[0] = NOW + timedelta(hours=1, minutes=1)   # the pause is over
+        self.assertEqual(len(await self._kind(idle).fetch_latest(self.source, 50)), len(RECORDS))
+
+    async def test_a_spent_budget_waits_for_the_next_day(self):
+        tomorrow = datetime(2026, 11, 30, tzinfo=timezone.utc).timestamp()
+        browser = FakeBrowser(statuses=[{"state": "limited", "until": tomorrow, "reason": "budget", "requests": 0,
+                                         "actions": 0}])
+        with self.assertRaises(BrowserLimited):
+            await self._kind(browser).fetch_latest(self.source, 50)
+        idle = FakeBrowser(statuses=[_status()], listings=[_listing(RECORDS)])
+        self.clock[0] = NOW + timedelta(hours=11)
+        with self.assertRaises(KindUnavailable):
+            await self._kind(idle).fetch_latest(self.source, 50)
+        self.assertEqual(idle.calls, [])
+
+    async def test_logged_out_stops_after_one_call(self):
+        browser = FakeBrowser(statuses=[{"state": "logged_out", "logged_in": False, "requests": 0, "actions": 0}],
+                              listings=[_listing(RECORDS)])
+        with self.assertRaises(KindUnavailable) as raised:
+            await self._kind(browser).fetch_latest(self.source, 50)
+        self.assertEqual(raised.exception.reason, reddit.LOG_IN_AGAIN)
+        self.assertEqual(browser.calls, [("status", "reddit")])
+        kept = self.sessions.get("reddit")
+        self.assertEqual((kept.logged_in, kept.last_error), (False, "session: logged out"))
+        self.clock[0] = NOW + timedelta(hours=1)
+        idle = FakeBrowser(statuses=[_status()], listings=[_listing(RECORDS)])
+        with self.assertRaises(KindUnavailable):
+            await self._kind(idle).fetch_latest(self.source, 50)
+        self.assertEqual(idle.calls, [])
 
 
 if __name__ == "__main__":

@@ -41,6 +41,9 @@ TAKEN_KEY = "taken_from"
 # a source's post that cites a page another source owns: {url, normalized_url, post_id}. Its address is the page's
 # with CITATION_FRAGMENT and the source's id.
 CITES_KEY = "cites"
+# a post's sightings (0293): each time a listing showed it, [{points, comments, seen_at, seen_on}]. A later save
+# adds its new ones to those stored, never replaces them (repo_posts); the post's latest counts are its kind's key.
+SIGHTINGS_KEY = "sightings"
 CITATION_FRAGMENT = "#!/cited-by/"
 REPOST_BY_RE = RT_BY   # Nitter's "RT by @user: " (Byline's one pattern)
 REPLY_TO_RE = re.compile(r"^R to @(\w+): ")

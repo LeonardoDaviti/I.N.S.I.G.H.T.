@@ -139,8 +139,10 @@ def availability_from_env(
     - telegram_mtproto: an API id (an int), a hash and the session saved by the browser
       sign-in; telegram_reason names what is missing. Credentials come from `credentials`
       (a CredentialProvider), default the Connections store; never from the environment.
-    - reddit_subreddit: the registered app's credentials; reddit_reason says what to add.
+    - reddit_subreddit: the browser service (INSIGHT_BROWSER_URL), else the registered app's credentials;
+      reddit_reason says what to add.
     """
+    from insight_core.ingestion.browser import configured as browser_configured
     from insight_core.ingestion.kinds.reddit import reddit_credentials
     from insight_core.ingestion.kinds.telegram_session import (
         LOGIN_HINT,
@@ -161,7 +163,8 @@ def availability_from_env(
         ytdlp_enabled=ytdlp,
         telegram_credentials=reason is None,
         telegram_reason=reason,
-        reddit_reason=reddit_credentials(credentials)[3],
+        # the owner's browser session reads Reddit when the browser service is configured (0293): no app needed
+        reddit_reason=None if browser_configured(env) else reddit_credentials(credentials)[3],
     )
 
 

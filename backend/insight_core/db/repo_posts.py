@@ -15,8 +15,8 @@ from insight_core.logs.core.logger_config import setup_logging, get_component_lo
 from insight_core.db import database as db
 from insight_core.db.ensure_db import ensure_database
 from insight_core.utils.content_fingerprints import hash_post_content
-from insight_core.utils.post_fields import (CITES_KEY, COLLECTED_KEY, MOVED_KEY, SAVED_KEY, STORY_ONLY_KEY, TAKEN_KEY,
-                                           build_post_fields)
+from insight_core.utils.post_fields import (CITES_KEY, COLLECTED_KEY, MOVED_KEY, SAVED_KEY, SIGHTINGS_KEY,
+                                           STORY_ONLY_KEY, TAKEN_KEY, build_post_fields)
 from insight_core.utils import own_pages
 from insight_core.utils.url_normalization import canonicalize_url, extract_url_host, normalize_url
 from insight_core.utils.story_rules import date_alone
@@ -764,7 +764,8 @@ class PostsRepository:
                     f" || jsonb_strip_nulls(jsonb_build_object('{UPDATE_KEY}', {row}metadata -> '{UPDATE_KEY}',"
                     f" '{SAVED_KEY}', {row}metadata -> '{SAVED_KEY}',"
                     f" '{TAKEN_KEY}', {row}metadata -> '{TAKEN_KEY}', '{CITES_KEY}', {row}metadata -> '{CITES_KEY}',"
-                    f" '{COLLECTED_KEY}', {row}metadata -> '{COLLECTED_KEY}'))")
+                    f" '{COLLECTED_KEY}', {row}metadata -> '{COLLECTED_KEY}'))"
+                    f" || {self._sightings(row)}")
         assignments: List[str] = []
         if set_url:
             assignments.append("url = %(url)s")
@@ -801,6 +802,17 @@ class PostsRepository:
             "updated_at = now()",
         ])
         return [(column, value) for column, value in (a.split(" = ", 1) for a in assignments)]
+
+    @staticmethod
+    def _sightings(row: str) -> str:
+        """The metadata's sightings (SIGHTINGS_KEY) after a save: the stored ones, then the save's that are not among
+        them (a save run twice adds nothing). A save with none keeps the stored ones."""
+        old = f"COALESCE({row}metadata -> '{SIGHTINGS_KEY}', '[]'::jsonb)"
+        new = f"COALESCE(%(metadata)s::jsonb -> '{SIGHTINGS_KEY}', '[]'::jsonb)"
+        added = (f"COALESCE((SELECT jsonb_agg(s.e ORDER BY s.n) FROM jsonb_array_elements({new}) WITH ORDINALITY"
+                 f" AS s(e, n) WHERE NOT {old} @> jsonb_build_array(s.e)), '[]'::jsonb)")
+        return (f"jsonb_strip_nulls(jsonb_build_object('{SIGHTINGS_KEY}', CASE WHEN {row}metadata ? '{SIGHTINGS_KEY}'"
+                f" OR %(metadata)s::jsonb ? '{SIGHTINGS_KEY}' THEN {old} || {added} END))")
 
     @contextmanager
     def _savepoint(self, cur: Cursor, name: str) -> Iterator[None]:
@@ -1016,6 +1028,14 @@ class PostsRepository:
         with db.connection(self.db_url) as conn, conn.cursor() as cur:
             cur.execute("SELECT url FROM posts WHERE url = ANY(%s)", (list(urls),))
             return {row[0] for row in cur.fetchall()}
+
+    def recent_external_ids(self, source_id: str, limit: int = 100) -> List[str]:
+        """The source's newest stored posts' own ids (a listing read stops at the first of them, 0293)."""
+        with db.connection(self.db_url) as conn, conn.cursor() as cur:
+            cur.execute("""SELECT external_id FROM posts
+                            WHERE source_id = %s::uuid AND external_id IS NOT NULL AND album_of IS NULL
+                            ORDER BY published_at DESC NULLS LAST, id LIMIT %s""", (source_id, limit))
+            return [row[0] for row in cur.fetchall()]
 
     def kept_urls(self, urls: Sequence[str], source_id: str) -> set:
         """Which of these urls a fetch of this source leaves unread (page watch): stored as its post, or held by

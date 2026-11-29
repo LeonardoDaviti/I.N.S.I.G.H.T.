@@ -1,0 +1,55 @@
+"""The browser service's sessions as INSIGHT knows them (0293): browser_sessions, one row a site.
+
+Written by the session kinds' rounds (kinds/reddit.py): logged in or not and as whom, when checked, the login
+cookie's days left, the last error, the pause the service set. Read by the next round first (a paused or logged-out
+site does nothing) and, from slice 3, by the settings page ("Reddit: logged in as ..." / "log in again").
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Optional
+
+from insight_core.db import database as db
+
+COLUMNS = ("logged_in", "account", "checked_at", "cookie_days_left", "last_error", "paused_until", "pause_reason")
+
+
+@dataclass(frozen=True)
+class SessionState:
+    site: str
+    logged_in: bool = False
+    account: Optional[str] = None
+    checked_at: Optional[datetime] = None
+    cookie_days_left: Optional[float] = None
+    last_error: Optional[str] = None
+    paused_until: Optional[datetime] = None
+    pause_reason: Optional[str] = None
+
+
+class BrowserSessionsRepository:
+    def __init__(self, db_url: str) -> None:
+        self.db_url = db_url
+
+    def get(self, site: str) -> Optional[SessionState]:
+        with db.connection(self.db_url) as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT site, {', '.join(COLUMNS)} FROM browser_sessions WHERE site = %s", (site,))
+            row = cur.fetchone()
+        return SessionState(*row) if row else None
+
+    def record(self, site: str, **fields) -> SessionState:
+        """Set the given columns of the site's row (made when missing); the others stay."""
+        unknown = set(fields) - set(COLUMNS)
+        if unknown:
+            raise ValueError(f"not a session column: {sorted(unknown)}")
+        names = list(fields)
+        with db.transaction(self.db_url) as cur:
+            cur.execute(
+                f"""INSERT INTO browser_sessions (site{''.join(', ' + n for n in names)})
+                    VALUES (%(site)s{''.join(f', %({n})s' for n in names)})
+                    ON CONFLICT (site) DO UPDATE SET
+                        {''.join(f'{n} = EXCLUDED.{n}, ' for n in names)}updated_at = now()""",
+                {"site": site, **fields})
+        found = self.get(site)
+        assert found is not None
+        return found

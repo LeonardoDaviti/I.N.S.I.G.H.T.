@@ -1784,3 +1784,92 @@ def _extract_atom_link(entry: ET.Element) -> Optional[str]:
             return href
         fallback_href = fallback_href or href
     return fallback_href
+
+
+# --------------------------------------------------------------------------- a fragment made safe to store (0293)
+
+# What a stored body keeps of a page's fragment (a Reddit text post read from its listing page): its text and its
+# structure (paragraphs, lists, code, tables, quotes, headings, links, images), never a script, a style, a frame, an
+# event handler or a script address. Any other element is dropped, its text kept; a script's text too is dropped.
+SAFE_TAGS = frozenset({"p", "br", "hr", "a", "ul", "ol", "li", "pre", "code", "blockquote", "strong", "b", "em", "i",
+                       "del", "s", "sup", "sub", "h1", "h2", "h3", "h4", "h5", "h6", "table", "thead", "tbody",
+                       "tfoot", "tr", "th", "td", "img", "figure", "figcaption", "span"})
+SAFE_ATTRIBUTES = {"a": ("href", "title"), "img": ("src", "alt", "title"), "th": ("colspan", "rowspan"),
+                   "td": ("colspan", "rowspan")}
+VOID_TAGS = frozenset({"br", "hr", "img"})
+DROPPED_WITH_TEXT = frozenset({"script", "style", "noscript", "iframe", "template", "svg", "math",
+                               "head", "title", "textarea", "select", "button", "form"})
+
+
+class _SafeFragment(HTMLParser):
+    def __init__(self, base_url: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self.out: List[str] = []
+        self.open: List[str] = []
+        self.dropping = 0
+
+    def _address(self, value: Optional[str]) -> Optional[str]:
+        value = (value or "").strip()
+        if not value:
+            return None
+        try:
+            absolute = urllib.parse.urljoin(self.base_url, value) if self.base_url else value
+        except ValueError:
+            return None
+        return absolute if urllib.parse.urlsplit(absolute).scheme.lower() in ("http", "https") else None
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        if tag in DROPPED_WITH_TEXT:
+            if tag not in VOID_TAGS:
+                self.dropping += 1
+            return
+        if self.dropping or tag not in SAFE_TAGS:
+            return
+        kept = []
+        for name, value in attrs:
+            if name not in SAFE_ATTRIBUTES.get(tag, ()):
+                continue
+            if name in ("href", "src"):
+                value = self._address(value)
+                if value is None:
+                    continue
+            kept.append(f' {name}="{html_lib.escape(value or "", quote=True)}"')
+        if tag == "img" and not any(k.startswith(" src=") for k in kept):
+            return
+        self.out.append(f"<{tag}{''.join(kept)}>")
+        if tag not in VOID_TAGS:
+            self.open.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID_TAGS and self.open and self.open[-1] == tag:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in DROPPED_WITH_TEXT:
+            self.dropping = max(0, self.dropping - 1)
+            return
+        if self.dropping or tag not in SAFE_TAGS or tag in VOID_TAGS or tag not in self.open:
+            return
+        while self.open:
+            last = self.open.pop()
+            self.out.append(f"</{last}>")
+            if last == tag:
+                break
+
+    def handle_data(self, data: str) -> None:
+        if not self.dropping:
+            self.out.append(html_lib.escape(data, quote=False))
+
+
+def safe_fragment(html_text: Optional[str], *, base_url: str = "") -> str:
+    """The fragment with only SAFE_TAGS (and their SAFE_ATTRIBUTES; addresses made absolute against base_url, http(s)
+    only), every element closed. Text is kept as text; a script, a style, a frame lose their text too."""
+    if not html_text:
+        return ""
+    parser = _SafeFragment(base_url)
+    parser.feed(html_text)
+    parser.close()
+    parser.out.extend(f"</{tag}>" for tag in reversed(parser.open))
+    return "".join(parser.out).strip()

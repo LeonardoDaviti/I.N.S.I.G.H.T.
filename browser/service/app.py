@@ -2,14 +2,17 @@
 
 A small JSON API on the compose network (no published port). Every answer carries `requests` (what the pages made)
 and `actions` (what the reader did) for this call, and `state`: ok, limited (with `until`, epoch seconds, and
-`reason`: 429, 403, challenge or budget), challenged, refused or error.
+`reason`: 429, 403, challenge or budget), challenged, logged_out, refused or error.
 
   GET  /health                                   -> {ok, today}
   GET  /stats                                    -> {today, sites}
   POST /render {url}                             -> {status, final_url, html, challenged, marker, ...}   Lightpanda
+  POST /session/status {site}                    -> {logged_in, as, checked_at, cookie_days_left, ...}
+  POST /session/listing {site, url, known_ids, max_scrolls} -> {records, stopped_at_known, scrolls, ...}
+  POST /session/login_open {site, address}       -> {logged_in, now_at, title, ...}  (a pasted magic link)
+  POST /session/login_start {site} / login_end {site}: the login window over noVNC (only while logging in)
 
-Stdlib only, so the idle service is one small Python process (the image also holds Chromium, a virtual display and
-noVNC for the owner's sessions: the session calls come with the Reddit slice).
+Stdlib only until a session opens (Playwright is imported then), so the idle service is one small Python process.
 """
 from __future__ import annotations
 
@@ -17,17 +20,24 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
 import time
-from typing import Any, Awaitable, Callable, Dict
+import urllib.parse
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from . import guard, pace as pace_mod, render as render_mod
+from . import challenge, guard, pace as pace_mod, render as render_mod, session, sites
 
 logger = logging.getLogger("browser")
 PORT = int(os.getenv("BROWSER_PORT", "8790"))
 STATE = os.getenv("BROWSER_STATE", "/state/pace.json")
 MAX_BODY = 1024 * 1024
+MAX_SCROLLS = 20
+SCROLL_PX = 2500
+SETTLE_MS = 1500
 
 pace = pace_mod.Pace(STATE if os.path.isdir(os.path.dirname(STATE) or ".") else None)
+sessions = session.Sessions()
+_vnc: List[subprocess.Popen] = []
 
 
 class Call:
@@ -84,6 +94,212 @@ async def do_render(body: Dict[str, Any]) -> Dict[str, Any]:
     return call.answer("ok", **fields)
 
 
+# --------------------------------------------------------------------------- sessions
+
+def _site(body: Dict[str, Any]) -> sites.Site:
+    found = sites.site(str(body.get("site") or ""))
+    if found is None:
+        raise guard.Refused(f"no session site {body.get('site')!r}")
+    return found
+
+
+def _own_address(site: sites.Site, url: str) -> None:
+    """A session's cookies go only to its own site: any other host is refused."""
+    if not site.owns(guard.host_of(url)):
+        raise guard.Refused(f"{guard.host_of(url)} is not {site.name}")
+    guard.check(url)
+
+
+def _logged_out(call: Call, **fields: Any) -> Dict[str, Any]:
+    pace.count("logouts")
+    return call.answer("logged_out", logged_in=False, **fields)
+
+
+def _days_left(cookie: Optional[Dict[str, Any]]) -> Optional[float]:
+    expires = (cookie or {}).get("expires", -1)
+    return round((expires - time.time()) / 86400, 1) if expires and expires > 0 else None
+
+
+async def do_status(body: Dict[str, Any]) -> Dict[str, Any]:
+    call = Call()
+    try:
+        site = _site(body)
+        pace.check(site.name)
+    except guard.Refused as exc:
+        return call.answer("refused", error=str(exc), logged_in=False)
+    except pace_mod.Limited as exc:
+        return _limited(call, exc, logged_in=None)
+    checked = time.time()
+    async with sessions.opened(site, keep=site.name in sessions.kept_open) as context:
+        cookie = await session.session_cookie(context, site)
+        if cookie is None:
+            return _logged_out(call, **{"as": None, "checked_at": checked, "cookie_days_left": None})
+        try:
+            await call.act(site.name)
+        except pace_mod.Limited as exc:
+            return _limited(call, exc, logged_in=None)
+        try:
+            answer = await context.request.get(site.whoami, timeout=session.PAGE_TIMEOUT_MS)
+            call.requests += 1
+            status, text = answer.status, await answer.text()
+        except Exception as exc:  # noqa: BLE001 - the site did not answer
+            return call.answer("error", error=type(exc).__name__, logged_in=None)
+        if status == 429:
+            until = pace.limit(site.name, "429")
+            return call.answer("limited", until=until, reason="429", logged_in=None)
+        try:
+            name = ((json.loads(text) or {}).get("data") or {}).get("name")
+        except (ValueError, AttributeError):
+            name = None
+        days = _days_left(cookie)
+        if not name:
+            return _logged_out(call, **{"as": None, "checked_at": checked, "cookie_days_left": days})
+        return call.answer("ok", logged_in=True, **{"as": name, "checked_at": checked, "cookie_days_left": days})
+
+
+def _merge(records: List[Dict[str, Any]], seen: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The records not seen before, in page order (a scroll re-reads the whole page)."""
+    new = []
+    for record in records:
+        if record.get("id") and record["id"] not in seen:
+            seen[record["id"]] = record
+            new.append(record)
+    return new
+
+
+async def do_listing(body: Dict[str, Any]) -> Dict[str, Any]:
+    call = Call()
+    url = str(body.get("url") or "")
+    known = {str(k) for k in (body.get("known_ids") or [])}
+    max_scrolls = max(0, min(MAX_SCROLLS, int(body.get("max_scrolls") or 0)))
+    empty = {"records": [], "stopped_at_known": False, "scrolls": 0}
+    try:
+        site = _site(body)
+        _own_address(site, url)
+        pace.check(site.name)
+    except guard.Refused as exc:
+        pace.count("refused")
+        return call.answer("refused", error=str(exc), **empty)
+    except pace_mod.Limited as exc:
+        return _limited(call, exc, **empty)
+    seen: Dict[str, Dict[str, Any]] = {}
+    scrolls, stopped = 0, False
+    async with sessions.opened(site, keep=site.name in sessions.kept_open) as context:
+        if await session.session_cookie(context, site) is None:
+            return _logged_out(call, **empty)
+        counter = session.Counter(site)
+        context.on("request", counter.request)
+        context.on("response", counter.response)
+        try:
+            page = session.page_of(context) or await context.new_page()
+
+            def result(state: str, **fields: Any) -> Dict[str, Any]:
+                call.requests = counter.requests
+                return call.answer(state, records=list(seen.values()), stopped_at_known=stopped, scrolls=scrolls,
+                                   **fields)
+
+            try:
+                await call.act(site.name)
+            except pace_mod.Limited as exc:
+                return _limited(call, exc, **empty)
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=session.PAGE_TIMEOUT_MS)
+            try:
+                await page.wait_for_selector(site.record_selector, timeout=10000)
+            except Exception:  # noqa: BLE001 - an empty listing, a wall: judged below
+                pass
+            await page.wait_for_timeout(SETTLE_MS)
+            if "/login" in urllib.parse.urlsplit(page.url).path:
+                return _logged_out(call, **empty)
+            status = response.status if response else 0
+            if counter.limited or status == 429:
+                until = pace.limit(site.name, "429")
+                return result("limited", until=until, reason="429")
+            mark = challenge.marker(await page.content())
+            if mark or status == 403:
+                until = pace.limit(site.name, "challenge" if mark else "403")
+                return result("challenged", until=until, marker=mark, status=status)
+            script = site.extractor()
+            found = _merge(await page.evaluate(script), seen)
+            stopped = any(r["id"] in known for r in found)
+            while not stopped and scrolls < max_scrolls:
+                try:
+                    await call.act(site.name)
+                except pace_mod.Limited as exc:
+                    return result("limited", until=exc.until, reason=exc.reason)
+                await page.mouse.wheel(0, SCROLL_PX)
+                await page.wait_for_timeout(SETTLE_MS)
+                scrolls += 1
+                if counter.limited:
+                    until = pace.limit(site.name, "429")
+                    return result("limited", until=until, reason="429")
+                found = _merge(await page.evaluate(script), seen)
+                if not found:
+                    break
+                stopped = any(r["id"] in known for r in found)
+            return result("ok")
+        finally:
+            context.remove_listener("request", counter.request)
+            context.remove_listener("response", counter.response)
+
+
+async def do_login_open(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Open an address the owner pasted (a magic login link) in the session's window."""
+    call, address = Call(), str(body.get("address") or "")
+    try:
+        site = _site(body)
+        _own_address(site, address)
+        pace.check(site.name)
+    except guard.Refused as exc:
+        return call.answer("refused", error=str(exc), logged_in=False)
+    except pace_mod.Limited as exc:
+        return _limited(call, exc, logged_in=None)
+    async with sessions.opened(site, keep=site.name in sessions.kept_open) as context:
+        page = session.page_of(context) or await context.new_page()
+        await call.act(site.name)
+        response = await page.goto(address, wait_until="domcontentloaded", timeout=session.PAGE_TIMEOUT_MS)
+        call.requests += 1
+        await page.wait_for_timeout(4000)
+        cookie = await session.session_cookie(context, site)
+        parts = urllib.parse.urlsplit(page.url)
+        return call.answer("ok", logged_in=cookie is not None, status=response.status if response else None,
+                           now_at=f"{parts.netloc}{parts.path}"[:120], title=(await page.title())[:120],
+                           cookie_days_left=_days_left(cookie))
+
+
+async def do_login_start(body: Dict[str, Any]) -> Dict[str, Any]:
+    call = Call()
+    try:
+        site = _site(body)
+        pace.check(site.name)
+    except guard.Refused as exc:
+        return call.answer("refused", error=str(exc))
+    except pace_mod.Limited as exc:
+        return _limited(call, exc)
+    async with sessions.opened(site, keep=True) as context:
+        page = session.page_of(context) or await context.new_page()
+        await call.act(site.name)
+        await page.goto(site.login, wait_until="domcontentloaded", timeout=session.PAGE_TIMEOUT_MS)
+    if not any(p.poll() is None for p in _vnc):
+        _vnc.append(subprocess.Popen(["x11vnc", "-display", session.DISPLAY, "-localhost", "-forever", "-shared",
+                                      "-nopw", "-quiet"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        _vnc.append(subprocess.Popen(["websockify", "--web", "/usr/share/novnc", "6080", "localhost:5900"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    return call.answer("ok", vnc="/vnc.html", vnc_port=6080)
+
+
+async def do_login_end(body: Dict[str, Any]) -> Dict[str, Any]:
+    call = Call()
+    try:
+        site = _site(body)
+    except guard.Refused as exc:
+        return call.answer("refused", error=str(exc))
+    while _vnc:
+        proc = _vnc.pop()
+        proc.terminate()
+    await sessions.close(site)
+    return call.answer("ok")
+
+
 # --------------------------------------------------------------------------- the server
 
 async def do_health(_: Dict[str, Any]) -> Dict[str, Any]:
@@ -97,6 +313,9 @@ async def do_stats(_: Dict[str, Any]) -> Dict[str, Any]:
 
 ROUTES: Dict[tuple, Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = {
     ("GET", "/health"): do_health, ("GET", "/stats"): do_stats, ("POST", "/render"): do_render,
+    ("POST", "/session/status"): do_status, ("POST", "/session/listing"): do_listing,
+    ("POST", "/session/login_open"): do_login_open, ("POST", "/session/login_start"): do_login_start,
+    ("POST", "/session/login_end"): do_login_end,
 }
 
 
@@ -132,6 +351,9 @@ async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
 
 async def main() -> None:
     logging.basicConfig(level=os.getenv("BROWSER_LOG_LEVEL", "WARNING"))
+    gone = session.clear_locks()
+    if gone:
+        logger.warning("cleared stale locks: %s", gone)
     server = await asyncio.start_server(_handle, "0.0.0.0", PORT, limit=MAX_BODY)
     async with server:
         await server.serve_forever()

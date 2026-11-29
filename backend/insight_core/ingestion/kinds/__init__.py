@@ -42,6 +42,7 @@ class KindRegistry:
         read the article page of new posts only; without it, of every teaser they fetch.
         """
         from insight_core.adapters import ADAPTER_CLASSES
+        from insight_core.db.repo_browser_sessions import BrowserSessionsRepository
         from insight_core.db.repo_posts import PostsRepository
         from insight_core.ingestion.kinds.bluesky import BlueskyKind
         from insight_core.ingestion.kinds.forum import ForumKind
@@ -63,7 +64,9 @@ class KindRegistry:
             *(adapter_class(http) for adapter_class in ADAPTER_CLASSES),
             ForumKind(http),   # a forum board's address (Discourse, Flarum, FluxBB listing shapes)
             SubstackKind(http, stored_urls=stored_urls),
-            RedditKind(http),
+            # the owner's browser session when the browser service is configured (0293), else the OAuth app
+            RedditKind(http, sessions=BrowserSessionsRepository(db_url) if db_url else None,
+                       known_ids=posts.recent_external_ids if posts else None),
             YouTubeKind(youtube),
             TelegramRssKind(http),
             NitterRssKind(http, stored_articles=posts.stored_x_articles if posts else None),

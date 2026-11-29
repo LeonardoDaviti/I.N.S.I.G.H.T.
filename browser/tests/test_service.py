@@ -5,9 +5,10 @@
 Everything runs in throwaway containers on a Docker network with no way out (`--internal`): the test site serves
 synthetic pages only and no request reaches a real website. Removed at the end, volumes too.
 
-Covered: pace (actions >= 3 s apart, the day's budget, the first 429 stops and the pause holds, across all three
-restarts: new container, stop+start, kill+start), challenges, the public-address rule, Lightpanda renders, memory
-(idle, 100 renders x 3) and isolation.
+Covered: pace (actions >= 3 s apart, the day's budget, the first 429 stops and the pause holds, through all three
+restarts), challenges, the public-address rule, Lightpanda renders, the Reddit listing extractor on a page built from the shared records fixture
+(the INSIGHT tests replay the same records), stop at the first known post, logged out, the login cookie through all
+three restarts (new container, stop+start, kill+start), memory (idle, 100 renders x 3) and isolation.
 """
 from __future__ import annotations
 
@@ -15,17 +16,22 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = ROOT / "backend" / "insight_core" / "tests" / "fixtures" / "reddit" / "listing_records.json"
 TESTWEB = Path(__file__).resolve().parent / "testweb"
 TAG = f"bst{os.getpid()}"
 NET = f"{TAG}-net"
 WEB = f"{TAG}-web"
 IMAGE = os.getenv("BROWSER_TEST_IMAGE", f"insight-browser:test-{TAG}")
-SITE_ENV = ["-e", "BROWSER_ALLOW_HOSTS=testweb,limitweb,wallweb,budgetweb,memweb"]
+SITE_ENV = ["-e", "BROWSER_ALLOW_HOSTS=testweb,limitweb,wallweb,budgetweb,memweb",
+            "-e", "BROWSER_SITE_REDDIT_HOSTS=testweb",
+            "-e", "BROWSER_SITE_REDDIT_WHOAMI=http://testweb:8000/api/me.json",
+            "-e", "BROWSER_SITE_REDDIT_LOGIN=http://testweb:8000/login/"]
 MB = 1024 * 1024
 
 
@@ -79,7 +85,7 @@ def remove(*names: str) -> None:
 
 SVC = f"{TAG}-svc"          # the main service (pace at 3-5 s)
 FAST = f"{TAG}-fast"        # pace off, for the memory runs
-BUDGET = f"{TAG}-budget"    # a budget of 3 actions a day
+BUDGET = f"{TAG}-budget"    # a budget of 3 actions a day; no login
 
 
 def setUpModule() -> None:
@@ -88,7 +94,7 @@ def setUpModule() -> None:
     sh("docker", "network", "create", "--internal", NET)
     sh("docker", "run", "-d", "--name", WEB, "--network", NET,
        *[a for alias in ("testweb", "limitweb", "wallweb", "budgetweb", "memweb") for a in ("--network-alias", alias)],
-       "-v", f"{TESTWEB}:/web:ro",
+       "-v", f"{TESTWEB}:/web:ro", "-v", f"{FIXTURE}:/fixtures/listing_records.json:ro",
        "python:3.12-slim", "python3", "/web/server.py")
     start_service(SVC)
     start_service(FAST, "-e", "BROWSER_GAP_MIN_S=0", "-e", "BROWSER_GAP_MAX_S=0", "-e", "BROWSER_DAILY_ACTIONS=100000")
@@ -187,6 +193,107 @@ class D_Restarts(unittest.TestCase):
             self.assertEqual((got["state"], got["reason"]), ("limited", "429"), how)
             self.assertEqual(call(SVC, "POST", "/render", {"url": "http://testweb:8000/article/plain"})["state"], "ok",
                              how)
+
+
+class D_Session(unittest.TestCase):
+    """The Reddit session on the test site: log in by a 'magic link', read a listing, survive restarts."""
+
+    @classmethod
+    def setUpClass(cls):
+        got = call(SVC, "POST", "/session/login_open", {"site": "reddit", "address": "http://testweb:8000/set-login"})
+        assert got["logged_in"], got
+
+    def _records(self) -> list:
+        return json.loads(FIXTURE.read_text(encoding="utf-8"))["records"]
+
+    def test_1_status_says_who(self):
+        got = call(SVC, "POST", "/session/status", {"site": "reddit"})
+        self.assertEqual((got["state"], got["logged_in"], got["as"]), ("ok", True, "test_reader"))
+        self.assertGreater(got["cookie_days_left"], 180)
+
+    def test_2_listing_gives_the_fixture_records_and_scrolls_paced(self):
+        got = call(SVC, "POST", "/session/listing", {"site": "reddit", "url": "http://testweb:8000/r/examplesub/new/",
+                                                     "known_ids": [], "max_scrolls": 8})
+        self.assertEqual(got["state"], "ok", got.get("error"))
+        expected = self._records()
+        self.assertEqual([r["id"] for r in got["records"]], [r["id"] for r in expected])
+        for mine, want in zip(got["records"], expected):
+            for key in ("subreddit", "title", "author", "score", "comments", "created", "type", "domain", "link",
+                        "permalink", "nsfw", "flair", "promoted", "media"):
+                self.assertEqual(mine[key], want[key], (want["id"], key))
+            self.assertEqual((mine["body_html"] or "").strip(), (want["body_html"] or "").strip(), want["id"])
+            self.assertEqual(" ".join((mine["body_text"] or "").split()[:10]),
+                             " ".join((want["body_text"] or "").split()[:10]), want["id"])
+        self.assertFalse(got["stopped_at_known"])
+        self.assertEqual(got["actions"], 1 + got["scrolls"])
+        self.assertGreater(got["requests"], 0)
+        times = call(SVC, "GET", "/stats")["recent_actions"]["reddit"]
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        self.assertTrue(min(gaps) >= 3.0, gaps)
+        print(f"\n  listing: {len(got['records'])} records, {got['scrolls']} scrolls, {got['requests']} requests; "
+              f"container peak so far {cgroup(SVC, 'memory.peak') / MB:.0f} MB")
+        procs = sh("docker", "exec", SVC, "ps", "-eo", "comm")
+        self.assertNotIn("chrom", procs)   # closed after the call
+        self.assertNotIn("Xvfb", procs)
+
+    def test_3_stops_at_the_first_known_post(self):
+        got = call(SVC, "POST", "/session/listing", {"site": "reddit", "url": "http://testweb:8000/r/examplesub/new/",
+                                                     "known_ids": ["t3_ex5"], "max_scrolls": 8})
+        self.assertEqual((got["state"], got["stopped_at_known"], got["scrolls"]), ("ok", True, 0))
+        self.assertEqual([r["id"] for r in got["records"]], ["t3_ex7", "t3_ex6", "t3_ex5"])
+
+    def test_4_a_session_never_goes_to_another_host(self):
+        got = call(SVC, "POST", "/session/listing", {"site": "reddit", "url": "http://limitweb:8000/r/examplesub/new/",
+                                                     "known_ids": [], "max_scrolls": 1})
+        self.assertEqual((got["state"], got["actions"]), ("refused", 0))
+
+    def test_5_logged_out_stops_after_one_call(self):
+        got = call(BUDGET, "POST", "/session/listing", {"site": "reddit", "url": "http://testweb:8000/r/examplesub/new/",
+                                                        "known_ids": [], "max_scrolls": 3})
+        self.assertEqual((got["state"], got["requests"], got["actions"], got["records"]), ("logged_out", 0, 0, []))
+
+    def _logged_in(self) -> None:
+        got = call(SVC, "POST", "/session/status", {"site": "reddit"})
+        self.assertEqual((got["state"], got["logged_in"], got["as"]), ("ok", True, "test_reader"), got)
+
+    def _mid_call(self) -> threading.Thread:
+        """A listing in flight (Chromium and the display running) while the container is stopped or killed."""
+        thread = threading.Thread(target=lambda: subprocess.run(
+            ["docker", "exec", WEB, "python3", "/web/client.py", SVC, "POST", "/session/listing",
+             json.dumps({"site": "reddit", "url": "http://testweb:8000/r/examplesub/new/", "max_scrolls": 8})],
+            capture_output=True))
+        thread.start()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and "Xvfb" not in sh("docker", "exec", SVC, "ps", "-eo", "comm", check=False):
+            time.sleep(0.2)
+        time.sleep(2)
+        return thread
+
+    def test_6_restarts_keep_the_login(self):
+        # a new container on the same volumes
+        thread = self._mid_call()
+        sh("docker", "rm", "-f", SVC)
+        thread.join()
+        start_service(SVC, fresh_volumes=False)
+        self._logged_in()
+        # the same container stopped and started (the display's lock stays in its filesystem)
+        thread = self._mid_call()
+        sh("docker", "stop", "-t", "2", SVC)
+        thread.join()
+        sh("docker", "start", SVC)
+        wait_up(SVC)
+        self._logged_in()
+        # the same container killed and started (Chromium's profile lock stays on the volume)
+        thread = self._mid_call()
+        sh("docker", "kill", SVC)
+        thread.join()
+        left = sh("docker", "run", "--rm", "--network", "none", "-v", f"{SVC}-profiles:/p", "python:3.12-slim",
+                  "ls", "-a", "/p/reddit")
+        self.assertIn("SingletonLock", left)   # what broke the lab's restart: cleared at the start
+        sh("docker", "start", SVC)
+        wait_up(SVC)
+        self._logged_in()
+        print("\n  login kept: new container, stop+start, kill+start")
 
 
 class E_Isolation(unittest.TestCase):

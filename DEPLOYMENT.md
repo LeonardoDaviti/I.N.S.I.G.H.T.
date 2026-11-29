@@ -395,6 +395,15 @@ user within 1.5 GB (`INSIGHT_BROWSER_MEM_LIMIT`). Measured with no browser open:
 40 MB on the test pages. Its tests: `python3 -m unittest browser.tests.test_service -v` (throwaway containers on a
 network with no way out).
 
+With it configured, every Reddit subreddit source is read through the owner's own Reddit session (real Chromium, one
+persistent profile in `browser_profiles`) instead of the API app: each round checks the session, reads the
+subreddit's "new" page as a reader scrolls and stops at the first stored post; points, comments, flair and each
+sighting are kept on the post (`metadata.reddit`, `metadata.sightings`), and `browser_sessions` holds the session's
+state. Logged out, the rounds stop ("log in again"). Until the settings page's login (0293 slice 3), a magic login
+link is opened from inside the compose network:
+
+    docker compose exec backend python -c "import json,urllib.request as u; print(u.urlopen(u.Request('http://browser:8790/session/login_open', json.dumps({'site': 'reddit', 'address': '<the magic link>'}).encode(), {'Content-Type': 'application/json'})).read())"
+
 ## Mark X Shadow (issue 0086): off by default
 Mark X reads every post beside Mark IX and writes only its own `mx_*` tables (migration 0068). Mark IX's feed, stories, News, Classics and Discover don't change because of it. It ships **off**: no Mark X job runs and `/api/markx/*` answers 404.
 
