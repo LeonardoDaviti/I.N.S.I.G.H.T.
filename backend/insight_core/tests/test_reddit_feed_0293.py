@@ -132,7 +132,7 @@ class HomeFeed(Base):
         posts, saved = self.round(self.feed, browser)
         self.assertEqual([c[0] for c in browser.calls], ["status", "subscriptions", "listing"])
         self.assertEqual(browser.calls[2][2:], (reddit.HOME_FEED, [], reddit.FEED_SCROLLS))
-        self.assertEqual(reddit.FEED_SCROLLS, 2)   # the owner's feed size: ~55 posts a read
+        self.assertEqual(reddit.FEED_SCROLLS, 2)   # the owner's feed size: ~75 posts a read
         self.assertEqual([p["external_id"] for p in posts], ["os1", "ex5", "ts1", "os2"])   # ex9 left to its round
         rows = self.rows()
         self.assertNotIn("ex9", rows)

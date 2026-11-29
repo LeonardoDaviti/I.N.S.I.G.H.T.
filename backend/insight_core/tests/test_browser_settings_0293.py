@@ -164,6 +164,16 @@ class OnlyFromYourDevices(unittest.TestCase):
         self.assertEqual(raw_get(f"/api/browser/vnc/{token}/vnc.html", client="192.168.1.20")[0], 403)
         self.assertEqual(raw_get("/api/browser", client="192.168.1.20")[0], 200)   # the state is not the window
 
+    def test_log_out_the_pace_and_the_feed_only_from_your_devices(self):
+        browser = route.sessions().browser
+        for client in ("192.168.1.20", "172.20.0.9"):
+            self.assertEqual(raw_get("/api/browser/reddit/logout", method="POST", client=client)[0], 403, client)
+            self.assertEqual(raw_get("/api/browser/pace", method="PUT", client=client)[0], 403, client)
+            self.assertEqual(raw_get("/api/browser/reddit/feed", method="PUT", client=client)[0], 403, client)
+        self.assertNotIn(("logout", "reddit"), browser.calls)                  # the service was never asked
+        self.assertEqual(raw_get("/api/browser/reddit/logout", method="POST", client="127.0.0.1")[0], 200)
+        self.assertIn(("logout", "reddit"), browser.calls)
+
     def test_a_forwarded_address_counts_only_from_the_frontend(self):
         from insight_core.utils import client_address
         spoofed = {"X-Real-IP": "127.0.0.1", "X-Forwarded-For": "100.64.0.2"}

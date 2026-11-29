@@ -1,7 +1,7 @@
 """The browser sessions' routes (0293 slice 3: services/browser_sessions.py): an APIRouter included by main.py, under
 /api as Connections is (the API answers only its own machine and the frontend's nginx, DEPLOYMENT.md "Networking").
 Every route is 404 while the browser service is not configured. The login routes and the window (files and stream)
-answer only the owner's own devices: the server itself or the Tailscale network by default
+answer only the owner's own devices (and so do log out, the pace and the feed switch): the server itself or the Tailscale network by default
 (INSIGHT_LOGIN_ALLOWED_NETS; the client as INSIGHT's frontend proxy saw it, utils/client_address), else 403.
 
 GET  /api/browser                              {sites [...], pace, today, service_error}
@@ -104,7 +104,7 @@ async def login_end(site: str):
     return await _answer(sessions().login_end(site))
 
 
-@router.post("/api/browser/{site}/logout")
+@router.post("/api/browser/{site}/logout", dependencies=[Depends(own_device)])
 async def logout(site: str):
     return await _answer(sessions().logout(site))
 
@@ -113,7 +113,7 @@ class FeedRequest(BaseModel):
     on: Any = None
 
 
-@router.put("/api/browser/{site}/feed")
+@router.put("/api/browser/{site}/feed", dependencies=[Depends(own_device)])
 async def put_feed(site: str, request: FeedRequest):
     return await _answer(sessions().feed(site, bool(request.on)))
 
@@ -129,7 +129,7 @@ def get_reddit_suggestions():
         return reddit_suggestions.suggestions(cur)
 
 
-@router.put("/api/browser/pace")
+@router.put("/api/browser/pace", dependencies=[Depends(own_device)])
 async def put_pace(request: PaceRequest):
     given = {k: v for k, v in request.model_dump().items() if v is not None}
     return await _answer(sessions().set_pace(given))
