@@ -64,6 +64,19 @@ describe('Connections → Browser sessions (issue 0293)', () => {
     expect(await within(region).findByText('Reddit: log in again')).toBeInTheDocument();
   });
 
+  it('reads the home feed into one source, and stops', async () => {
+    const setBrowserFeed = vi.fn().mockResolvedValueOnce({ feed: { id: 'f1', enabled: true } })
+      .mockResolvedValueOnce({ feed: { id: 'f1', enabled: false } });
+    setup({ getBrowserSessions: vi.fn().mockResolvedValue({ ...VIEW, feed: null }), setBrowserFeed });
+    const region = await screen.findByRole('region', { name: 'Browser sessions' });
+    expect(within(region).getByText('Your Reddit home feed is not read.')).toBeInTheDocument();
+    await userEvent.click(within(region).getByRole('button', { name: 'read my home feed' }));
+    expect(setBrowserFeed).toHaveBeenCalledWith('reddit', true);
+    expect(await within(region).findByText('Your Reddit feed is read twice a day.')).toBeInTheDocument();
+    await userEvent.click(within(region).getByRole('button', { name: 'stop reading my feed' }));
+    expect(setBrowserFeed).toHaveBeenLastCalledWith('reddit', false);
+  });
+
   it('saves the pace the API bounded', async () => {
     const setBrowserPace = vi.fn().mockResolvedValue({ gap_min: 3, gap_max: 4, budget: 2000 });
     setup({ getBrowserSessions: vi.fn().mockResolvedValue(VIEW), setBrowserPace });

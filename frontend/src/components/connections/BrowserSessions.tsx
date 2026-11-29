@@ -91,6 +91,29 @@ function SiteRow({ row }: { row: BrowserSessionRow }) {
   );
 }
 
+/** "Your Reddit feed": the home feed read twice a day into one source (its posts kept when stopped). */
+function FeedToggle({ view }: { view: BrowserSessionsView }) {
+  const api = useApi();
+  const queryClient = useQueryClient();
+  const on = Boolean(view.feed?.enabled);
+  const toggle = useMutation({
+    mutationFn: () => api.setBrowserFeed('reddit', !on),
+    onSuccess: (next) => queryClient.setQueryData<BrowserSessionsView>([...BROWSER_KEY], (current) => (
+      current ? { ...current, feed: next.feed } : current)),
+  });
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 pl-1">
+      <span className="text-[0.8125rem] text-fg-2">
+        {on ? 'Your Reddit feed is read twice a day.' : 'Your Reddit home feed is not read.'}
+      </span>
+      <Button size="sm" variant="ghost" onClick={() => toggle.mutate()} disabled={toggle.isPending}>
+        {on ? 'stop reading my feed' : 'read my home feed'}
+      </Button>
+      {toggle.isError ? <span className="text-[0.8125rem] text-fg">× {errorMessage(toggle.error)}</span> : null}
+    </div>
+  );
+}
+
 function PaceForm({ pace }: { pace: BrowserPace }) {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -143,6 +166,7 @@ export default function BrowserSessions() {
       <ul className="mt-2">
         {data.sites.map((row) => <SiteRow key={row.site} row={row} />)}
       </ul>
+      <FeedToggle view={data} />
       <PaceForm key={`${data.pace.budget}-${data.pace.gap_min}-${data.pace.gap_max}`} pace={data.pace} />
     </section>
   );

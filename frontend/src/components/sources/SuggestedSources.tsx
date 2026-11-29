@@ -9,6 +9,7 @@ import type { MissingOrigins, OriginStory, SuggestedSource, SuggestedSourcesResp
 import { Button, ExternalLink, Tabs, TabsContent, TabsList, TabsTrigger, TextLink } from '../ui';
 import DiscoverPages from './DiscoverPages';
 import MainSourceMissing from './MainSourceMissing';
+import RedditSuggestions from './RedditSuggestions';
 import PeopleAndMakers from './PeopleAndMakers';
 import OfficialChannels from './OfficialChannels';
 import SilentSources from './SilentSources';
@@ -342,6 +343,7 @@ export default function SuggestedSources({ onFollow }: { onFollow: (url: string)
           </label>
           {words.length ? null : <OfficialChannels />}
           {words.length ? null : <MainSourceMissing onFollow={onFollow} />}
+          {words.length ? null : <RedditSuggestions onFollow={onFollow} />}
           {words.length ? null : <PeopleAndMakers onFollow={onFollow} />}
           {words.length ? null : <SilentSources />}
           {archives.length ? (

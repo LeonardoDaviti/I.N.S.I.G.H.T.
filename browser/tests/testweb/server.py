@@ -13,6 +13,8 @@
   /article/cf         a normal article that loads Cloudflare's challenge-platform script (no challenge)
   /r/examplesub/comments/ex6/thread/  a thread: 5 comments, loaders ("5 more replies", "2 more replies", the bottom
                       "View more comments" bringing a "3 more replies"), each beside a permalink to /trap/<key>
+  /                   the home feed: the home records fixture as a listing
+  /subreddits/mine/   the subscriptions list, two pages (a side link that is no subscription)
   /hits               how many times each path was asked (the tests read it)
 """
 from __future__ import annotations
@@ -25,6 +27,17 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FIXTURE = os.getenv("FIXTURE", "/fixtures/listing_records.json")
+HOME_FIXTURE = os.getenv("HOME_FIXTURE", "/fixtures/home_records.json")
+SUBSCRIBED = (["examplesub", "othersub"], ["fourthsub"])   # the subscriptions list, two pages
+
+
+def subscriptions(n: int) -> str:
+    things = "".join(f'<div class="thing"><a class="title" href="http://testweb:8000/r/{name}/">r/{name}: a community</a>'
+                     "</div>" for name in SUBSCRIBED[n])
+    nxt = ('<div class="nav-buttons"><span class="next-button"><a href="http://testweb:8000/subreddits/mine/?page=2">'
+           "next</a></span></div>") if n == 0 else ""
+    return (f"<html><head><title>subreddits: mine</title></head><body><div id=siteTable>{things}</div>"
+            f'<div class="side"><a href="http://testweb:8000/r/adsub/">r/adsub</a></div>{nxt}</body></html>')
 FIRST = int(os.getenv("LISTING_FIRST", "3"))
 STEP = int(os.getenv("LISTING_STEP", "2"))
 LOAD_DELAY_MS = int(os.getenv("LISTING_DELAY_MS", "2000"))
@@ -48,10 +61,10 @@ def _post(record: dict) -> str:
     return f"<shreddit-post {attrs}>{flair}{body}{media}</shreddit-post>"
 
 
-def listing(every: int = 1) -> str:
+def listing(every: int = 1, fixture: str = "") -> str:
     """LISTING_FIRST posts, then LISTING_STEP more on every `every`-th wheel gesture, LOAD_DELAY_MS after it (Reddit's
     lazy loader: a batch every 3-4 scrolls, late)."""
-    records = json.load(open(FIXTURE, encoding="utf-8"))["records"]
+    records = json.load(open(fixture or FIXTURE, encoding="utf-8"))["records"]
     posts = [_post(r) for r in records]
     return ("<html><head><title>r/examplesub</title><style>shreddit-post{display:block;height:900px}</style></head>"
             "<body><main id=feed></main><script>"
@@ -157,6 +170,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, THREAD)
         if path.startswith("/trap/"):
             return self._send(200, "<html><head><title>A permalink page</title></head><body>left</body></html>")
+        if path == "/":
+            return self._send(200, listing(1, HOME_FIXTURE))
+        if path == "/subreddits/mine/":
+            return self._send(200, subscriptions(1 if "page=2" in self.path else 0))
         if path == "/r/examplesub/new/":
             query = urllib.parse.parse_qs(self.path.partition("?")[2])
             return self._send(200, listing(int((query.get("every") or ["1"])[0])))

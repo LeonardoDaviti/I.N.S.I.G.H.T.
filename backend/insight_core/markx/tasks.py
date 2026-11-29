@@ -168,14 +168,15 @@ def load_posts(cur: Cursor, ids: Iterable[Any], *, linked: bool = True) -> Dict[
                   p.source_id, {pairing.ordinary_date('p')}, COALESCE(pp.title, p.title),
                   p.content, pp.text_cut, pp.text_decode_entities, pp.text_cut_leaves_break, pp.text_copy, pp.quoted,
                   p.language_code, p.author, NULLIF(btrim(p.metadata->'forwarded_from'->>'name'), ''),
-                  NULLIF(btrim(p.metadata->'forwarded_from'->>'username'), '')
+                  NULLIF(btrim(p.metadata->'forwarded_from'->>'username'), ''),
+                  s.settings->>'reddit_feed', p.metadata->'reddit'->>'subreddit'
              FROM posts p JOIN sources s ON s.id = p.source_id LEFT JOIN post_parts pp ON pp.post_id = p.id
             WHERE p.id = ANY(%s::uuid[])""", (ids,))
     out: Dict[str, Post] = {}
     owns: Dict[Tuple[Any, Any], str] = {}
     followed: Optional[Dict[str, str]] = None
     for (pid, platform, handle, name, source_id, at, title, content, cut, decode, brk, copy, quoted,
-         lang, author, forwarded, forwarded_user) in cur.fetchall():
+         lang, author, forwarded, forwarded_user, feed, subreddit) in cur.fetchall():
         text = shown(content, Body(cut=cut, decode_entities=bool(decode), cut_leaves_break=bool(brk), copy=copy))
         kind = source_kind(platform, handle)
         by = original_author(kind, platform, handle, author, forwarded, owns)
@@ -183,6 +184,9 @@ def load_posts(cur: Cursor, ids: Iterable[Any], *, linked: bool = True) -> Dict[
         if account and followed is None:
             followed = voice.followed_accounts(cur)
         counts = voice.counted_source(str(source_id), account, followed or {}) if account else None
+        if feed and subreddit:   # a home-feed post (0293): its subreddit's voice, as a repost's is its author's
+            followed = voice.followed_accounts(cur) if followed is None else followed
+            counts = voice.feed_voice(str(source_id), "reddit.com/r/" + subreddit.lower(), followed)
         out[str(pid)] = Post(id=str(pid), kind=kind, source=name or "", source_id=str(source_id),
                              at=at, title=_squash(title), text=(text or "").strip(), quote=quoted, lang=lang,
                              by=by, counts_as=counts if counts != str(source_id) else None)

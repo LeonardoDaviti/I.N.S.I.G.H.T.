@@ -9,6 +9,8 @@ POST /api/browser/{site}/login/open {address}  a pasted magic link opened in the
 POST /api/browser/{site}/login/end             the window closed -> its row
 POST /api/browser/{site}/logout                the site's cookies cleared -> its row
 PUT  /api/browser/pace {gap_min, gap_max, budget} -> the pace in force (bounded)
+PUT  /api/browser/{site}/feed {on}             the home feed's source made / switched on or off -> {feed}
+GET  /api/discover/reddit                      {rows [{key, subreddit, address, why, reasons, posts}]} (Discover)
 GET  /api/browser/vnc/{token}/{path}           the login window's files (noVNC), only with an open window's token
 WS   /api/browser/vnc/{token}/websockify       the login window's VNC stream, the same rule
 """
@@ -90,6 +92,26 @@ async def login_end(site: str):
 @router.post("/api/browser/{site}/logout")
 async def logout(site: str):
     return await _answer(sessions().logout(site))
+
+
+class FeedRequest(BaseModel):
+    on: Any = None
+
+
+@router.put("/api/browser/{site}/feed")
+async def put_feed(site: str, request: FeedRequest):
+    return await _answer(sessions().feed(site, bool(request.on)))
+
+
+@router.get("/api/discover/reddit")
+def get_reddit_suggestions():
+    """Discover's subreddits from your Reddit (slice 5): joined on Reddit but not followed, or whose home-feed posts
+    keep reaching News or a track. Follow opens Add source; nothing is added here."""
+    from insight_core.db import database
+    from insight_core.services import reddit_suggestions
+    from insight_core.services.registry import services
+    with database.transaction(services().db_url) as cur:
+        return reddit_suggestions.suggestions(cur)
 
 
 @router.put("/api/browser/pace")

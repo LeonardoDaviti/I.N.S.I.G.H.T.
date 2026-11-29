@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from insight_core.db import database as db
 
+SUBSCRIPTIONS_KEY = "browser_subscriptions:"
 COLUMNS = ("logged_in", "account", "checked_at", "cookie_days_left", "last_error", "paused_until", "pause_reason",
            "login_token", "login_until")
 
@@ -72,3 +73,18 @@ class BrowserSessionsRepository:
         with db.connection(self.db_url) as conn, conn.cursor() as cur:
             cur.execute(f"SELECT site, {', '.join(COLUMNS)} FROM browser_sessions ORDER BY site")
             return [SessionState(*row) for row in cur.fetchall()]
+
+    # the account's subscriptions (0293 slice 5), read once a day by the home feed's round: system_settings
+    def subscriptions(self, site: str) -> Optional[Tuple[List[str], datetime]]:
+        """(the names, when read), or None before the first read."""
+        from insight_core.db.repo_operations import SystemSettingsRepository
+        with db.connection(self.db_url) as conn, conn.cursor() as cur:
+            found = SystemSettingsRepository.get(cur, SUBSCRIPTIONS_KEY + site)
+        if not found or not isinstance(found[0], dict):
+            return None
+        return list(found[0].get("names") or []), datetime.fromisoformat(found[0]["at"])
+
+    def keep_subscriptions(self, site: str, names: List[str], at: datetime) -> None:
+        from insight_core.db.repo_operations import SystemSettingsRepository
+        with db.transaction(self.db_url) as cur:
+            SystemSettingsRepository.upsert(cur, SUBSCRIPTIONS_KEY + site, {"names": list(names), "at": at.isoformat()})

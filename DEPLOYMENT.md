@@ -411,7 +411,12 @@ Reddit discussions (the post page's Discussion and News rows' "discussion: N poi
 session: a Reddit post in News or a track while young, or one you open, gets its thread page read once per planned
 fetch (2 h, 12 h, 48 h after it began), clicking only the comment tree's own "more replies" loaders, biggest first, at
 most 20 clicks, 200 comments and 60 top-level kept; the thread's points and comment count refresh the post (a
-sighting "thread"). The API's WebSocket for the window needs the `websockets` package (requirements.txt) and nginx's `/api` upgrade
+sighting "thread"). "read my home feed" (same section) makes one source, "Your Reddit feed", read every 12 hours: each feed post keeps
+its rank; a post of a subreddit you follow only gains that sighting on the subreddit's post, any other is stored in
+the feed source and counts as its subreddit's voice; no subreddit ever becomes a source by itself. Once a day the
+feed's round also reads the account's subscriptions page; Discover then lists "Subreddits from your Reddit": joined
+there but not followed, or whose feed posts reached News or a track 3+ times in 14 days (an unmeasured bar).
+The API's WebSocket for the window needs the `websockets` package (requirements.txt) and nginx's `/api` upgrade
 headers (frontend/nginx.conf has them).
 
 ## Mark X Shadow (issue 0086): off by default

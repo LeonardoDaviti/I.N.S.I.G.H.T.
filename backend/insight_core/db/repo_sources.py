@@ -80,6 +80,24 @@ class SourcesRepository:
             self.logger.warning(f"Source {source_id} not found")
             return False
     
+    def followed_subreddits(self) -> set:
+        """followed_subreddits_in on a connection of its own."""
+        from insight_core.db import database as db
+        with db.connection(self.db_url) as conn, conn.cursor() as cur:
+            return self.followed_subreddits_in(cur)
+
+    @staticmethod
+    def followed_subreddits_in(cur: Cursor) -> set:
+        """The subreddits a source follows (any Reddit source but the home feed, switched off too: it stays
+        followed), their names lower case (0293: a home-feed post of one is that subreddit's post; Discover never
+        suggests one)."""
+        from insight_core.ingestion.kinds.reddit import FEED_SETTING, subreddit_name
+        cur.execute("""SELECT handle_or_url FROM sources
+                        WHERE (platform = 'reddit' OR handle_or_url ~* '(^|//)([a-z]+\\.)?reddit\\.com/r/'
+                               OR handle_or_url ~* '^r/')
+                          AND COALESCE(settings ->> %s, '') <> 'home'""", (FEED_SETTING,))
+        return {subreddit_name(row[0]).lower() for row in cur.fetchall() if subreddit_name(row[0])}
+
     def insert_source(self, cur: Cursor, platform: str, handle: str, *, in_main_digest: bool = True) -> str:
         query = """
             INSERT INTO sources (platform, handle_or_url, enabled, in_main_digest)

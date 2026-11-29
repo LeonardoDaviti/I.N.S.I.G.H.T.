@@ -317,4 +317,4 @@ class FakeBrowser(BrowserClient):
 
     async def subscriptions(self, site: str) -> dict:
         self.calls.append(("subscriptions", site))
-        return self._next(getattr(self, "subs", []))
+        return self._next(getattr(self, "subs", None) or [{"state": "ok", "names": [], "pages": 1}])

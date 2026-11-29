@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "backend" / "insight_core" / "tests" / "fixtures" / "reddit" / "listing_records.json"
+HOME = FIXTURE.with_name("home_records.json")
 TESTWEB = Path(__file__).resolve().parent / "testweb"
 TAG = f"bst{os.getpid()}"
 NET = f"{TAG}-net"
@@ -31,7 +32,8 @@ IMAGE = os.getenv("BROWSER_TEST_IMAGE", f"insight-browser:test-{TAG}")
 SITE_ENV = ["-e", "BROWSER_ALLOW_HOSTS=testweb,limitweb,wallweb,budgetweb,memweb",
             "-e", "BROWSER_SITE_REDDIT_HOSTS=testweb",
             "-e", "BROWSER_SITE_REDDIT_WHOAMI=http://testweb:8000/api/me.json",
-            "-e", "BROWSER_SITE_REDDIT_LOGIN=http://testweb:8000/login/"]
+            "-e", "BROWSER_SITE_REDDIT_LOGIN=http://testweb:8000/login/",
+            "-e", "BROWSER_SITE_REDDIT_SUBSCRIPTIONS=http://testweb:8000/subreddits/mine/"]
 MB = 1024 * 1024
 
 
@@ -94,7 +96,7 @@ def setUpModule() -> None:
     sh("docker", "network", "create", "--internal", NET)
     sh("docker", "run", "-d", "--name", WEB, "--network", NET,
        *[a for alias in ("testweb", "limitweb", "wallweb", "budgetweb", "memweb") for a in ("--network-alias", alias)],
-       "-v", f"{TESTWEB}:/web:ro", "-v", f"{FIXTURE}:/fixtures/listing_records.json:ro",
+       "-v", f"{TESTWEB}:/web:ro", "-v", f"{FIXTURE}:/fixtures/listing_records.json:ro", "-v", f"{HOME}:/fixtures/home_records.json:ro",
        "python:3.12-slim", "python3", "/web/server.py")
     start_service(SVC)
     start_service(FAST, "-e", "BROWSER_GAP_MIN_S=0", "-e", "BROWSER_GAP_MAX_S=0", "-e", "BROWSER_DAILY_ACTIONS=100000")
@@ -349,6 +351,18 @@ class D_SessionThread(unittest.TestCase):
         got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": self.URL, "max_clicks": 2, "cap": 200,
                                                     "top_level": 60})
         self.assertEqual((got["state"], got["clicks"]), ("ok", 2))
+
+    def test_4_the_home_feed_in_its_rank_order(self):
+        got = call(SVC, "POST", "/session/listing", {"site": "reddit", "url": "http://testweb:8000/", "known_ids": [],
+                                                     "max_scrolls": 6})
+        want = json.loads(HOME.read_text())["records"]
+        self.assertEqual([r["id"] for r in got["records"]], [r["id"] for r in want])
+        self.assertEqual([r["subreddit"] for r in got["records"]], [r["subreddit"] for r in want])
+
+    def test_5_the_subscriptions_page_by_page(self):
+        got = call(SVC, "POST", "/session/subscriptions", {"site": "reddit"})
+        self.assertEqual((got["state"], got["names"], got["pages"], got["actions"]),
+                         ("ok", ["examplesub", "othersub", "fourthsub"], 2, 2))
 
     def test_3_a_thread_elsewhere_is_refused(self):
         got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": "http://limitweb:8000/r/x/comments/y/",

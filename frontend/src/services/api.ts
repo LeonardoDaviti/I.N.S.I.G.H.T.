@@ -621,6 +621,25 @@ export interface BrowserSessionsView {
   pace: BrowserPace;
   today: Record<string, number> | null;
   service_error: string | null;
+  /** The account's home-feed source ("Your Reddit feed"), when made. */
+  feed?: { id: string; enabled: boolean } | null;
+}
+
+/** GET /api/discover/reddit: subreddits from your Reddit (joined on Reddit, or reaching News from your feed). */
+export interface RedditSuggestionRow {
+  key: string;
+  subreddit: string;
+  address: string;
+  why: string;
+  reasons: ('joined' | 'feed')[];
+  posts: { id: string; title: string | null; where: 'news' | 'track' }[];
+}
+
+export interface RedditSuggestionsResponse {
+  rows: RedditSuggestionRow[];
+  total: number;
+  feed_posts_bar: number;
+  feed_days: number;
 }
 
 export type TelegramLoginStep = { stage: 'code' } | { stage: 'password' } | { stage: 'done'; account: string };
@@ -1498,6 +1517,9 @@ export function createApi() {
     browserLoginOpen: (site: string, address: string) =>
       request<BrowserSessionRow>(`/api/browser/${enc(site)}/login/open`, { method: 'POST', body: { address } }),
     setBrowserPace: (pace: Partial<BrowserPace>) => request<BrowserPace>('/api/browser/pace', { method: 'PUT', body: pace }),
+    setBrowserFeed: (site: string, on: boolean) =>
+      request<{ feed: { id: string; enabled: boolean } | null }>(`/api/browser/${enc(site)}/feed`, { method: 'PUT', body: { on } }),
+    getRedditSuggestions: (signal?: AbortSignal) => request<RedditSuggestionsResponse>('/api/discover/reddit', { signal }),
     getMarkxToken: () => request<MarkxTokenView>('/api/markx/token'),
     createMarkxToken: () => request<MarkxTokenCreated>('/api/markx/token', { method: 'POST' }),
     getMarkxOn: () => request<{ on: boolean }>('/api/markx/on'),

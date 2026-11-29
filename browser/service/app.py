@@ -11,6 +11,7 @@ and `actions` (what the reader did) for this call, and `state`: ok, limited (wit
   POST /session/listing {site, url, known_ids, max_scrolls} -> {records, stopped_at_known, scrolls, ...}
   POST /session/login_open {site, address}       -> {logged_in, now_at, title, ...}  (a pasted magic link)
   POST /session/thread {site, url, max_clicks, cap, top_level} -> {post, comments, clicks, ...}
+  POST /session/subscriptions {site}             -> {names, pages}  (the account's subscriptions page)
   POST /session/login_start {site} / login_end {site}: the login window over noVNC (port 6080, only while logging in)
   POST /session/logout {site}                    -> the profile's cookies cleared
   GET  /pace / POST /pace {gap_min, gap_max, budget} -> the pace in force (INSIGHT's settings, bounded)
@@ -379,6 +380,60 @@ async def do_thread(body: Dict[str, Any]) -> Dict[str, Any]:
             context.remove_listener("response", counter.response)
 
 
+SUBSCRIPTION_PAGES = 4    # pages of a subscriptions list read, at most (each an action)
+
+
+async def do_subscriptions(body: Dict[str, Any]) -> Dict[str, Any]:
+    """The account's subscribed communities, read from the site's own page (never JSON), page by page."""
+    call = Call()
+    empty = {"names": [], "pages": 0}
+    try:
+        site = _site(body)
+        if not site.subscriptions:
+            raise guard.Refused(f"{site.name} has no subscriptions page")
+        _own_address(site, site.subscriptions)
+        pace.check(site.name)
+    except guard.Refused as exc:
+        return call.answer("refused", error=str(exc), **empty)
+    except pace_mod.Limited as exc:
+        return _limited(call, exc, **empty)
+    names: List[str] = []
+    pages = 0
+    async with sessions.opened(site, keep=site.name in sessions.kept_open) as context:
+        if await session.session_cookie(context, site) is None:
+            return _logged_out(call, **empty)
+        counter = session.Counter(site)
+        context.on("request", counter.request)
+        context.on("response", counter.response)
+        try:
+            page = session.page_of(context) or await context.new_page()
+            address: Optional[str] = site.subscriptions
+            script = site.extractor(site.subscriptions_js)
+            while address and pages < SUBSCRIPTION_PAGES:
+                try:
+                    _own_address(site, address)
+                    await call.act(site.name)
+                except (guard.Refused, pace_mod.Limited):
+                    break
+                response = await page.goto(address, wait_until="domcontentloaded", timeout=session.PAGE_TIMEOUT_MS)
+                pages += 1
+                await page.wait_for_timeout(SETTLE_MS)
+                if counter.limited or (response is not None and response.status == 429):
+                    call.requests = counter.requests
+                    return call.answer("limited", until=pace.limit(site.name, "429"), reason="429", names=names,
+                                       pages=pages)
+                if "/login" in urllib.parse.urlsplit(page.url).path:
+                    return _logged_out(call, **empty)
+                got = await page.evaluate(script)
+                names.extend(n for n in got.get("names") or [] if n not in names)
+                address = got.get("next")
+            call.requests = counter.requests
+            return call.answer("ok", names=names, pages=pages)
+        finally:
+            context.remove_listener("request", counter.request)
+            context.remove_listener("response", counter.response)
+
+
 async def do_login_open(body: Dict[str, Any]) -> Dict[str, Any]:
     """Open an address the owner pasted (a magic login link) in the session's window."""
     call, address = Call(), str(body.get("address") or "")
@@ -483,7 +538,7 @@ ROUTES: Dict[tuple, Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = {
     ("POST", "/session/status"): do_status, ("POST", "/session/listing"): do_listing,
     ("POST", "/session/login_open"): do_login_open, ("POST", "/session/login_start"): do_login_start,
     ("POST", "/session/login_end"): do_login_end, ("POST", "/session/logout"): do_logout,
-    ("POST", "/session/thread"): do_thread,
+    ("POST", "/session/thread"): do_thread, ("POST", "/session/subscriptions"): do_subscriptions,
     ("GET", "/pace"): do_pace, ("POST", "/pace"): do_pace,
 }
 

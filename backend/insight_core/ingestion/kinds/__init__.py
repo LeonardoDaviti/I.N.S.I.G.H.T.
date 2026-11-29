@@ -44,6 +44,7 @@ class KindRegistry:
         from insight_core.adapters import ADAPTER_CLASSES
         from insight_core.db.repo_browser_sessions import BrowserSessionsRepository
         from insight_core.db.repo_posts import PostsRepository
+        from insight_core.db.repo_sources import SourcesRepository
         from insight_core.ingestion.kinds.bluesky import BlueskyKind
         from insight_core.ingestion.kinds.forum import ForumKind
         from insight_core.ingestion.kinds.generic_rss import GenericRssKind, LearnedLadder
@@ -66,7 +67,8 @@ class KindRegistry:
             SubstackKind(http, stored_urls=stored_urls),
             # the owner's browser session when the browser service is configured (0293), else the OAuth app
             RedditKind(http, sessions=BrowserSessionsRepository(db_url) if db_url else None,
-                       known_ids=posts.recent_external_ids if posts else None),
+                       known_ids=posts.recent_external_ids if posts else None, stored_urls=stored_urls,
+                       followed_subreddits=SourcesRepository(db_url).followed_subreddits if db_url else None),
             YouTubeKind(youtube),
             TelegramRssKind(http),
             NitterRssKind(http, stored_articles=posts.stored_x_articles if posts else None),

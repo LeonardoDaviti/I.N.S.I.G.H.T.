@@ -174,6 +174,14 @@ def counted_source(source_id: str, author_account: Optional[str], of_account: Ma
     return (of_account.get(author_account) if author_account else None) or source_id
 
 
+def feed_voice(source_id: str, account: str, of_account: Mapping[str, str]) -> str:
+    """What a post of a feed of many voices counts as under MARKX (0293: the owner's Reddit home feed, posts of 22
+    subreddits): the source following its community (`account`, "reddit.com/r/<sub>") when one does, else the
+    community itself, so the feed never counts as one voice. A repost's is its author's (`counted_source`); a feed post
+    is its community's, followed or not."""
+    return of_account.get(account) or account
+
+
 _FOLLOWED: Dict[str, Any] = {}   # {"stamp": the database and its sources' row versions, "map": the answer}
 
 
@@ -249,6 +257,6 @@ def groups(items: Iterable[Tuple[Any, Optional[str], str]]) -> List[List[Any]]:
 
 
 __all__ = ["Policy", "Said", "NOT_VOICE", "voice_of", "count", "others_of", "groups", "is_voice", "independent",
-           "counted_source", "followed_accounts", "key", "source_key", "site_key", "poster_key", "confirmed_key",
+           "counted_source", "feed_voice", "followed_accounts", "key", "source_key", "site_key", "poster_key", "confirmed_key",
            "is_confirmed", "poster", "is_poster", "source_of", "is_site", "site_of_key", "owner_of", "channel_key",
            "channel_of", "story_channel_key", "key_sql", "source_key_sql", "site_key_sql", "POSTER_LIKE", "count_sql"]

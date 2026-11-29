@@ -98,7 +98,7 @@ class BrowserSessions:
         browser = self.browser
         kept = {s.site: s for s in self.repo.all()}
         out: Dict[str, Any] = {"sites": [self._row(site, kept.get(site)) for site in SITES], "pace": self.saved_pace(),
-                               "today": None, "service_error": None}
+                               "today": None, "service_error": None, "feed": self.feed_source()}
         try:
             out["pace"] = {k: v for k, v in (await browser.pace()).items() if k != "state"}
             out["today"] = (await browser.stats()).get("today")
@@ -165,6 +165,36 @@ class BrowserSessions:
         """The site whose login window this token opens, else None (the proxy answers 404)."""
         found = self.repo.by_login_token(token)
         return found.site if found else None
+
+    # ------------------------------------------------------------------ the home feed (slice 5)
+
+    def feed_source(self) -> Optional[Dict[str, Any]]:
+        """The account's home-feed source {id, enabled}, else None."""
+        from insight_core.ingestion.kinds.reddit import FEED_SETTING
+        with db.connection(self.db_url) as conn, conn.cursor() as cur:
+            cur.execute("SELECT id::text, enabled FROM sources WHERE platform = 'reddit' AND settings ->> %s = 'home' "
+                        "ORDER BY created_at LIMIT 1", (FEED_SETTING,))
+            row = cur.fetchone()
+        return {"id": row[0], "enabled": row[1]} if row else None
+
+    async def feed(self, site: str, on: Any) -> Dict[str, Any]:
+        """Read the account's home feed (on: its one source, "Your Reddit feed", made once, read every
+        FEED_INTERVAL_HOURS) or stop (off: the source switched off, its posts kept)."""
+        from insight_core.db.repo_sources import SourcesRepository
+        from insight_core.ingestion.kinds.reddit import FEED_INTERVAL_HOURS, FEED_NAME, FEED_SETTING, HOME_FEED
+        self._site(site)
+        self.browser   # noqa: B018 - NotConfigured when there is none
+        found = self.feed_source()
+        repo = SourcesRepository(self.db_url)
+        with db.transaction(self.db_url) as cur:
+            if found is None and on:
+                source_id = repo.insert_source(cur, "reddit", HOME_FEED, in_main_digest=True)
+                repo.merge_source_settings(cur, source_id, {FEED_SETTING: "home", "display_name": FEED_NAME})
+                cur.execute("UPDATE sources SET fetch_interval_hours_override = %s WHERE id = %s::uuid",
+                            (FEED_INTERVAL_HOURS, source_id))
+            elif found is not None:
+                repo.update_enabled(cur, found["id"], bool(on))
+        return {"feed": self.feed_source()}
 
     # ------------------------------------------------------------------ the pace
 

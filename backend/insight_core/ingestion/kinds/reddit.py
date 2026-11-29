@@ -66,6 +66,18 @@ KNOWN_IDS = 100              # the stored posts a round may stop at
 LOGGED_OUT_RECHECK = timedelta(hours=6)   # a logged-out site is asked again at most this often (or after a login)
 LOG_IN_AGAIN = f"Reddit's session is logged out: log in again in {CONNECTIONS_HINT}"
 SELF_TYPES = frozenset({"text", "multi_media"})
+# The home feed (option C, slice 5): one source per account, settings.reddit_feed = "home", read 1-2 times a day
+FEED_SETTING = "reddit_feed"
+HOME_FEED = f"{PAGE_ORIGIN}/"
+FEED_NAME = "Your Reddit feed"
+FEED_SCROLLS = 4
+FEED_INTERVAL_HOURS = 12
+SUBSCRIPTIONS_EVERY = timedelta(hours=20)
+
+
+def is_feed(source: Mapping[str, Any]) -> bool:
+    """The account's home feed source (not a subreddit)."""
+    return (source.get("settings") or {}).get(FEED_SETTING) == "home"
 
 _POST_URL_PREFIXES = ("https://reddit.com", "https://www.reddit.com", "http://reddit.com", "http://www.reddit.com")
 
@@ -198,7 +210,9 @@ class RedditKind(BaseKind):
     def __init__(self, http: KindHttp, *, credentials: Optional[CredentialProvider] = None,
                  clock: Callable[[], float] = time.monotonic, browser: Any = browser_mod.CONFIGURED,
                  sessions: Any = None, known_ids: Optional[Callable[[str, int], Sequence[str]]] = None,
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 followed_subreddits: Optional[Callable[[], set]] = None,
+                 stored_urls: Optional[Callable[[Sequence[str]], set]] = None) -> None:
         self.http = http
         self.credentials = credentials
         self.clock = clock
@@ -207,6 +221,8 @@ class RedditKind(BaseKind):
         self.sessions = sessions        # BrowserSessionsRepository: the session's kept state
         self.known_ids = known_ids      # (source id, limit) -> the source's newest stored posts' ids
         self.now = now
+        self.followed_subreddits = followed_subreddits   # () -> the followed subreddits' names, lower case
+        self.stored_urls = stored_urls                   # (urls) -> those stored
 
     def _provider(self) -> CredentialProvider:
         if self.credentials is None:
@@ -320,6 +336,8 @@ class RedditKind(BaseKind):
         await self._record(logged_in=True, account=status.get("as"), checked_at=now,
                            cookie_days_left=status.get("cookie_days_left"), last_error=None, paused_until=None,
                            pause_reason=None)
+        if is_feed(source):
+            return await self._feed_round(browser, source, now)
         subreddit = subreddit_name(str(source["handle_or_url"]))
         known: Sequence[str] = []
         if self.known_ids is not None and source.get("id"):
@@ -332,6 +350,34 @@ class RedditKind(BaseKind):
         posts = [post for record in answer.get("records") or []
                  if (post := record_post(record, seen_at=now, seen_on=seen_on)) is not None]
         return posts
+
+    async def _feed_round(self, browser: Any, source: Source, now: datetime) -> List[Dict[str, Any]]:
+        """The account's home feed (slice 5): ranked, so no stop at a known post; FEED_SCROLLS read. A post of a
+        followed subreddit only adds its sighting to that subreddit's stored post (one address, one row; one not stored
+        yet is left to its subreddit's round); any other is the feed source's post. Once SUBSCRIPTIONS_EVERY the
+        account's subscriptions are read too (Discover's suggestions)."""
+        if self.sessions is not None and hasattr(self.sessions, "subscriptions"):
+            kept = await asyncio.to_thread(self.sessions.subscriptions, SESSION_SITE)
+            if kept is None or now - kept[1] >= SUBSCRIPTIONS_EVERY:
+                subs = await browser.subscriptions(SESSION_SITE)
+                if subs.get("state") == "ok":
+                    await asyncio.to_thread(self.sessions.keep_subscriptions, SESSION_SITE, subs.get("names") or [], now)
+                elif subs.get("state") in ("limited", "logged_out"):
+                    await self._stopped(subs, browser, "subscriptions")
+        answer = await browser.listing(SESSION_SITE, HOME_FEED, [], FEED_SCROLLS)
+        await self._stopped(answer, browser, "home feed")
+        followed = (await asyncio.to_thread(self.followed_subreddits)) if self.followed_subreddits else set()
+        posts = []
+        for rank, record in enumerate(answer.get("records") or [], start=1):
+            post = record_post(record, seen_at=now, seen_on="home")
+            if post is None:
+                continue
+            post["metadata"][SIGHTINGS_KEY][0]["rank"] = rank
+            post["metadata"]["reddit"]["feed_rank"] = rank
+            posts.append(post)
+        mine = [p for p in posts if p["metadata"]["reddit"]["subreddit"].lower() in followed]
+        stored = (await asyncio.to_thread(self.stored_urls, [p["url"] for p in mine])) if mine and self.stored_urls else set()
+        return [p for p in posts if p not in mine or p["url"] in stored]
 
     async def inspect(self, source: Source) -> Inspection:
         # The listing endpoints stop at ~250 items regardless of the subreddit's real size.
