@@ -97,3 +97,9 @@ a time (compare); News from Mark X rows only (one voice count); Classics and Dis
 - YouTube: a playlist's feed is read as the playlist (Unbounce's "Unprompted").
 Not yet: the sabotage-kernel split (its subject "Claude" is a family: no key); placement on arrival; story-card
 judging; the accuracy set.
+
+## v10.58 (2026-11-29)
+- The related layer on: test_markx_units' rule failed because main subjects were grouped by entity id, and a run
+  makes its entities anew (new ids, so other stories paired each run); grouped by the entity's type and key now:
+  8 of 8 runs pass. Copy against v10.57: stories identical (5,368), merge questions 9,852 -> 9,851; the related
+  key: 85 connect pairs in 10 days.

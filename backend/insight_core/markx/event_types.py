@@ -216,13 +216,16 @@ KEY_SHARE = 0.5          # a story's main subject: the specific subject of at le
 
 def main_subjects(cur: Any, stories: Mapping[str, Sequence[str]], pol: "pairing.Policy",
                   share: float = KEY_SHARE) -> Dict[str, str]:
-    """{story: its main subject's entity id}: the specific subject (pairing.specific under `pol`) that at least
-    `share` of the story's posts have as a subject, the most such posts first, then the entity id; stories without
-    one are absent."""
+    """{story: its main subject's entity key}: the specific subject (pairing.specific under `pol`) that at least
+    `share` of the story's posts have as a subject, the most such posts first, then the key; stories without one
+    are absent."""
     ids = sorted({str(p) for ps in stories.values() for p in ps})
     if not ids:
         return {}
-    cur.execute("""SELECT DISTINCT m.post_id::text, e.id::text, e.type, e.level, e.version, e.variant, e.build, e.status
+    # by the entity's key (its name's canonical form), never its id: a run's entity ids are new, and grouping by them
+    # paired other stories each run (0286, test_markx_units' rule)
+    cur.execute("""SELECT DISTINCT m.post_id::text, COALESCE(e.type || ':' || e.key, e.id::text), e.type, e.level, e.version, e.variant,
+                          e.build, e.status
                      FROM mx_mentions m JOIN mx_entities e ON e.id = m.entity_id
                     WHERE m.role = 'subject' AND m.post_id = ANY(%s::uuid[])
                     ORDER BY 1, 2""", (ids,))

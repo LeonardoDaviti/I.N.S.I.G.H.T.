@@ -97,10 +97,10 @@ class Config:
     # them. The 2026-11-27 copy: 35 pairs in 10 days, about half one happening (Inkling 2 Mini's launch in rows of 31
     # and 7 posts; three Qwen3.8-27B LoRA rows), the rest kept apart by the judge's answer.
     event_key_merges: bool = True
-    # one specific subject of any kind, within the connect window: a connect question (the related layer, 0286).
-    # OFF in v10.57: with it on, test_markx_units' "the same without any unit or attach row" fails 4 of 6 runs (its
-    # connect questions differ with the round-up rows); on again once that is found.
-    related_keys: bool = False
+    # one specific subject of any kind, within the connect window: a connect question (the related layer, 0286). Off
+    # in v10.57 while test_markx_units' rule failed 4 of 6 runs: subjects were grouped by entity id, new each run;
+    # by its type and key since v10.58.
+    related_keys: bool = True
 
     @staticmethod
     def prototype() -> "Config":
