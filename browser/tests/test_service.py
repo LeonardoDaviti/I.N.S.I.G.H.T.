@@ -347,7 +347,7 @@ class D_SessionThread(unittest.TestCase):
     def test_2_the_cap_stops_the_clicks(self):
         got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": self.URL, "max_clicks": 20, "cap": 10,
                                                     "top_level": 60})
-        self.assertEqual((got["state"], got["clicks"], len(got["comments"])), ("ok", 1, 10))
+        self.assertEqual((got["state"], got["clicks"], len(got["comments"])), ("ok", 2, 14))   # bottom, then 5
         got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": self.URL, "max_clicks": 2, "cap": 200,
                                                     "top_level": 60})
         self.assertEqual((got["state"], got["clicks"]), ("ok", 2))
@@ -372,6 +372,17 @@ class D_SessionThread(unittest.TestCase):
         self.assertGreater(after.get("/allowed-hit.png", 0), before.get("/allowed-hit.png", 0))   # its own site loads
         for path in ("/private-hit.png", "/private-fetch"):
             self.assertEqual(after.get(path, 0), before.get(path, 0), path)                     # never asked
+
+    def test_2b_top_level_first_then_replies_until_the_cap(self):
+        got = call(SVC, "POST", "/session/thread", {"site": "reddit",
+                                                    "url": "http://testweb:8000/r/examplesub/comments/ex7/wide/",
+                                                    "max_clicks": 20, "cap": 40, "top_level": 12})
+        self.assertEqual(got["state"], "ok", got.get("error"))
+        clicks = json.loads(sh("docker", "exec", WEB, "python3", "-c",
+                               "import urllib.request;print(urllib.request.urlopen('http://testweb:8000/clicks').read().decode())"))
+        self.assertEqual(clicks, ["bottom", "bottom", "replies", "replies", "replies"])   # 4 -> 8 -> 12 top-level first
+        self.assertEqual(sum(1 for c in got["comments"] if c["depth"] == 0), 12)
+        self.assertEqual((got["clicks"], len(got["comments"])), (5, 42))   # 12 + 10 + 10 + 10: the cap stops the clicks
 
     def test_3_a_thread_elsewhere_is_refused(self):
         got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": "http://limitweb:8000/r/x/comments/y/",

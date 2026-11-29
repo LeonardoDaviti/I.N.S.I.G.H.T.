@@ -263,20 +263,23 @@ async def do_listing(body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # A thread read (0293 slice 4): the lab's rule after its 157-click 429. Only a loader's own button inside the comment
-# tree is clicked (site.loader_selector), never a link; the biggest "N more replies" first, then the bottom loader
-# ("View more comments", after a scroll to the bottom); every click a paced action; at most MAX_CLICKS; the page's
-# address never changes (a read that left it stops).
+# tree is clicked (site.loader_selector), never a link. Breadth first, as INSIGHT's cap keeps many voices: while the
+# top-level comments are under `top_level`, the bottom loader ("View more comments", after a scroll to the bottom);
+# then the biggest "N more replies" (live 2026-11-30: biggest-first alone spent 20 clicks on deep chains, 24
+# top-level of 200). Every click a paced action; at most MAX_CLICKS; the page's address never changes.
 MAX_CLICKS = 20
-_PICK_JS = """([selector]) => {
+_PICK_JS = """([selector, wantTop]) => {
   const all = [...document.querySelectorAll(selector)].filter(b => !b.dataset.insightClicked && b.isConnected);
   const n = b => { const m = (b.innerText || b.textContent || '').match(/(\\d[\\d,]*)\\s+more repl/i);
                    return m ? parseInt(m[1].replace(/,/g, ''), 10) : -1; };
   const numbered = all.filter(b => n(b) >= 0).sort((a, b) => n(b) - n(a));
-  const target = numbered[0] || all[all.length - 1];
+  const bottom = all.filter(b => n(b) < 0);
+  // under the top-level target: the bottom loader first; at it: replies only (no more top-level loaded)
+  const target = wantTop ? (bottom[bottom.length - 1] || numbered[0]) : numbered[0];
   if (!target) return null;
   target.dataset.insightClicked = '1';
   target.setAttribute('data-insight-target', '1');
-  return {replies: n(target), bottom: numbered.length === 0};
+  return {replies: n(target), bottom: n(target) < 0};
 }"""
 
 
@@ -344,9 +347,9 @@ async def do_thread(body: Dict[str, Any]) -> Dict[str, Any]:
                     "(sel) => { const cs = [...document.querySelectorAll(sel)];"
                     " return [cs.length, cs.filter(c => (c.getAttribute('depth') || '0') === '0').length]; }",
                     site.comment_selector)
-                if counts[0] >= cap or counts[1] >= top_cap:
+                if counts[0] >= cap:
                     break
-                target = await page.evaluate(_PICK_JS, [site.loader_selector])
+                target = await page.evaluate(_PICK_JS, [site.loader_selector, counts[1] < top_cap])
                 if target is None:
                     break
                 try:

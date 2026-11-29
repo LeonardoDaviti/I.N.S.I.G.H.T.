@@ -16,6 +16,8 @@
   /                   the home feed: the home records fixture as a listing
   /subreddits/mine/   the subscriptions list, two pages (a side link that is no subscription)
   /probe/?host=H      a page asking for its own image and for H's (a private host the session must never reach)
+  /r/examplesub/comments/ex7/wide/  a wide thread: 4 top-level comments with "10 more replies" each, and a bottom
+                      loader bringing 4 more top-level (each with its loader) three times; /clicks: the clicks in order
   /hits               how many times each path was asked (the tests read it)
 """
 from __future__ import annotations
@@ -122,6 +124,53 @@ document.getElementById('kids-c3').innerHTML = loader('c3', '2 more replies');
 </script></body></html>"""
 
 
+CLICKS: list = []   # the wide thread's clicks, in order (/clicks)
+
+WIDE = """<html><head><title>A wide thread : r/examplesub</title><style>shreddit-comment{display:block}
+body{min-height:3000px}</style></head><body>
+<shreddit-post id="t3_ex7" post-title="A wide thread" score="300" comment-count="200"></shreddit-post>
+<shreddit-comment-tree id="tree"></shreddit-comment-tree>
+<script>
+let tops = 0, batches = 0;
+function comment(id, parent, depth) {
+  return `<shreddit-comment thingid="t1_${id}" parentid="${parent}" author="reader_${id}" score="1" depth="${depth}"
+    created="2026-11-29T16:00:00.000000+0000"><div slot="comment"><p>Comment ${id}.</p></div>
+    <span id="kids-${id}"></span></shreddit-comment>`;
+}
+function loader(key, label) {
+  return `<faceplate-partial loading="action" id="load-${key}"><button onclick="load('${key}')">${label}</button>
+    </faceplate-partial><a slot="more-comments-permalink" href="/trap/${key}">${label}</a>`;
+}
+function addTops(n) {
+  let html = '';
+  for (let i = 0; i < n; i++) { tops++; html += comment('t' + tops, 't3_ex7', 0); }
+  return html;
+}
+function withReplyLoaders(from, to) {
+  for (let i = from; i <= to; i++) document.getElementById('kids-t' + i).innerHTML = loader('t' + i, '10 more replies');
+}
+function load(key) {
+  fetch('/click/' + (key === 'more' ? 'bottom' : 'replies'));
+  setTimeout(() => {
+    const at = document.getElementById('load-' + key);
+    at.nextElementSibling && at.nextElementSibling.remove();
+    if (key === 'more') {
+      const first = tops + 1;
+      batches++;
+      at.outerHTML = addTops(4) + (batches < 3 ? loader('more', 'View more comments') : '');
+      withReplyLoaders(first, tops);
+    } else {
+      let html = '';
+      for (let j = 0; j < 10; j++) html += comment(key + 'r' + j, 't1_' + key, 1);
+      at.outerHTML = html;
+    }
+  }, 800);
+}
+document.getElementById('tree').innerHTML = addTops(4) + loader('more', 'View more comments');
+withReplyLoaders(1, 4);
+</script></body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args) -> None:
         pass
@@ -167,6 +216,14 @@ class Handler(BaseHTTPRequestHandler):
                               kind="application/json")
         if path.startswith("/login"):
             return self._send(200, "<html><head><title>Log in</title></head><body><form>log in</form></body></html>")
+        if path == "/r/examplesub/comments/ex7/wide/":
+            CLICKS.clear()
+            return self._send(200, WIDE)
+        if path.startswith("/click/"):
+            CLICKS.append(path.rsplit("/", 1)[1])
+            return self._send(200, "{}", kind="application/json")
+        if path == "/clicks":
+            return self._send(200, json.dumps(CLICKS), kind="application/json")
         if path == "/r/examplesub/comments/ex6/thread/":
             return self._send(200, THREAD)
         if path == "/probe/":
