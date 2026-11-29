@@ -299,6 +299,10 @@ class RecordsArePosts(unittest.TestCase):
         self.assertEqual(post["media_urls"], ["https://preview.redd.it.invalid/thumb7.png?width=140"])
         self.assertEqual(post["metadata"]["reddit"]["domain"], "huggingface.co")
 
+    def test_the_sanitizer_leaves_the_article_readers_names_alone(self):
+        from insight_core.ingestion.kinds import parsing
+        self.assertTrue({"meta", "link", "input", "source"} <= parsing.VOID_TAGS)   # the reader's, never redefined
+
     def test_an_ad_is_no_post(self):
         self.assertIsNone(reddit.record_post({**RECORDS[0], "promoted": True}, seen_at=NOW, seen_on="x"))
 

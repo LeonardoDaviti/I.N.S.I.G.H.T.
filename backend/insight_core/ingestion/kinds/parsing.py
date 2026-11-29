@@ -1796,8 +1796,8 @@ SAFE_TAGS = frozenset({"p", "br", "hr", "a", "ul", "ol", "li", "pre", "code", "b
                        "tfoot", "tr", "th", "td", "img", "figure", "figcaption", "span"})
 SAFE_ATTRIBUTES = {"a": ("href", "title"), "img": ("src", "alt", "title"), "th": ("colspan", "rowspan"),
                    "td": ("colspan", "rowspan")}
-VOID_TAGS = frozenset({"br", "hr", "img"})
-DROPPED_WITH_TEXT = frozenset({"script", "style", "noscript", "iframe", "template", "svg", "math",
+SAFE_VOID_TAGS = frozenset({"br", "hr", "img"})   # not VOID_TAGS: that is the article reader's (above)
+SAFE_DROPPED = frozenset({"script", "style", "noscript", "iframe", "template", "svg", "math",
                                "head", "title", "textarea", "select", "button", "form"})
 
 
@@ -1820,8 +1820,8 @@ class _SafeFragment(HTMLParser):
         return absolute if urllib.parse.urlsplit(absolute).scheme.lower() in ("http", "https") else None
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        if tag in DROPPED_WITH_TEXT:
-            if tag not in VOID_TAGS:
+        if tag in SAFE_DROPPED:
+            if tag not in SAFE_VOID_TAGS:
                 self.dropping += 1
             return
         if self.dropping or tag not in SAFE_TAGS:
@@ -1838,19 +1838,19 @@ class _SafeFragment(HTMLParser):
         if tag == "img" and not any(k.startswith(" src=") for k in kept):
             return
         self.out.append(f"<{tag}{''.join(kept)}>")
-        if tag not in VOID_TAGS:
+        if tag not in SAFE_VOID_TAGS:
             self.open.append(tag)
 
     def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         self.handle_starttag(tag, attrs)
-        if tag not in VOID_TAGS and self.open and self.open[-1] == tag:
+        if tag not in SAFE_VOID_TAGS and self.open and self.open[-1] == tag:
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in DROPPED_WITH_TEXT:
+        if tag in SAFE_DROPPED:
             self.dropping = max(0, self.dropping - 1)
             return
-        if self.dropping or tag not in SAFE_TAGS or tag in VOID_TAGS or tag not in self.open:
+        if self.dropping or tag not in SAFE_TAGS or tag in SAFE_VOID_TAGS or tag not in self.open:
             return
         while self.open:
             last = self.open.pop()
