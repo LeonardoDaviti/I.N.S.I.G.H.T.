@@ -165,7 +165,8 @@ does, at a reader's pace.
 - **Reddit metadata on a post**: the latest points, comment count, flair, post type, link domain, and a list of
   sightings, each {points, comments, seen_at, seen_on: subreddit page | home feed (with rank)}. A sighting of an already
   stored post updates it; it never creates a second post.
-- **The home feed** is read 1–2 times a day into one feed source per account ("Your Reddit feed"). Feed posts from a
+- **The home feed** is read 1–2 times a day into one feed source per account ("Your Reddit feed"), 2 scrolls a read
+  (about 55 posts; owner 2026-11-30: FEED_SCROLLS). Feed posts from a
   followed subreddit attach a sighting to that subreddit's post; feed posts from other subreddits are stored in the
   feed source. A feed post's **voice** is its subreddit (as a repost's voice is its author), so a feed of 22
   subreddits does not count as one voice.

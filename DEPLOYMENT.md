@@ -401,6 +401,14 @@ subreddit's "new" page as a reader scrolls and stops at the first stored post; p
 sighting are kept on the post (`metadata.reddit`, `metadata.sightings`), and `browser_sessions` holds the session's
 state. Logged out, the rounds stop ("log in again").
 
+The login window (the log in / paste / done routes and the window itself, files and stream) answers only your own
+devices: the server itself (loopback) and your Tailscale network (100.64.0.0/10, fd7a:115c:a1e0::/48); any other
+address, the LAN included, gets 403 before its token is looked at. Set `INSIGHT_LOGIN_ALLOWED_NETS` (comma list of
+networks) to change that. The client is the address INSIGHT's frontend nginx saw (its X-Real-IP), trusted only when
+the request comes from the frontend container itself (`INSIGHT_TRUSTED_PROXY_HOSTS`, default `frontend`); a browser
+on the server reaching port 3000 through Docker appears as the Docker gateway (172.x), so open the page through
+Tailscale or add that gateway to the setting.
+
 Log in from Sources → Connections → Browser sessions: "log in" opens the site's login page in the browser's window,
 shown on that page through the API (`/api/browser/vnc/<token>/…`: a random token, only while the window is open, 15
 minutes at most; noVNC is never a published port). Type the password into the site's own page, or paste an email's
@@ -411,7 +419,8 @@ Reddit discussions (the post page's Discussion and News rows' "discussion: N poi
 session: a Reddit post in News or a track while young, or one you open, gets its thread page read once per planned
 fetch (2 h, 12 h, 48 h after it began), clicking only the comment tree's own "more replies" loaders, biggest first, at
 most 20 clicks, 200 comments and 60 top-level kept; the thread's points and comment count refresh the post (a
-sighting "thread"). "read my home feed" (same section) makes one source, "Your Reddit feed", read every 12 hours: each feed post keeps
+sighting "thread"). "read my home feed" (same section) makes one source, "Your Reddit feed", read every 12 hours, 2 scrolls a read (about
+55 posts, FEED_SCROLLS): each feed post keeps
 its rank; a post of a subreddit you follow only gains that sighting on the subreddit's post, any other is stored in
 the feed source and counts as its subreddit's voice; no subreddit ever becomes a source by itself. Once a day the
 feed's round also reads the account's subscriptions page; Discover then lists "Subreddits from your Reddit": joined

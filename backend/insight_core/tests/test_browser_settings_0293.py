@@ -4,10 +4,12 @@ the real store. The login window's proxy: files and the WebSocket only with an o
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import threading
 import time
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 
 import psycopg
@@ -20,14 +22,15 @@ from insight_core.tests._kind_fakes import FakeBrowser
 from insight_core.tests.test_markx_api import call
 
 
-def raw_get(path: str):
-    """(status, body bytes) of a GET through the app (a file, not JSON)."""
+def raw_get(path: str, *, method: str = "GET", client: str = "127.0.0.1", headers: dict | None = None):
+    """(status, body bytes) of a request through the app from `client` (a file, not JSON)."""
     import main
 
     async def go():
-        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+        sent = [(b"host", b"test")] + [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
                  "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"",
-                 "headers": [(b"host", b"test")], "client": ("127.0.0.1", 1), "server": ("test", 80)}
+                 "headers": sent, "client": (client, 1), "server": ("test", 80)}
         out = {"status": 0, "body": b""}
         done = asyncio.Event()
 
@@ -140,6 +143,46 @@ class SettingsRoutes(unittest.TestCase):
         self.assertEqual(call("GET", "/api/browser")[1]["pace"]["budget"], 2000)
 
 
+@requires_test_db
+class OnlyFromYourDevices(unittest.TestCase):
+    """The login routes and the window: the server itself or Tailscale; the LAN and the internet 403, before a token."""
+
+    def setUp(self):
+        self.url = db_url()
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM browser_sessions")
+            conn.commit()
+        route.use(BrowserSessions(self.url, browser=FakeBrowser(statuses=[_status()])))
+        self.addCleanup(route.use, None)
+
+    def test_who_may_open_the_window(self):
+        for client, status in (("127.0.0.1", 200), ("100.101.102.103", 200), ("fd7a:115c:a1e0::5", 200),
+                               ("192.168.1.20", 403), ("8.8.8.8", 403), ("172.20.0.9", 403)):
+            self.assertEqual(raw_get("/api/browser/reddit/login/start", method="POST", client=client)[0], status, client)
+        token = BrowserSessionsRepository(self.url).get("reddit").login_token
+        self.assertEqual(raw_get(f"/api/browser/vnc/{token}/vnc.html", client="100.64.0.7")[0], 200)
+        self.assertEqual(raw_get(f"/api/browser/vnc/{token}/vnc.html", client="192.168.1.20")[0], 403)
+        self.assertEqual(raw_get("/api/browser", client="192.168.1.20")[0], 200)   # the state is not the window
+
+    def test_a_forwarded_address_counts_only_from_the_frontend(self):
+        from insight_core.utils import client_address
+        spoofed = {"X-Real-IP": "127.0.0.1", "X-Forwarded-For": "100.64.0.2"}
+        self.assertEqual(raw_get("/api/browser/reddit/login/start", method="POST", client="192.168.1.20",
+                                 headers=spoofed)[0], 403)                          # anyone's header is ignored
+        with unittest.mock.patch.object(client_address, "proxy_addresses", lambda *a, **k: {"172.20.0.5"}):
+            self.assertEqual(raw_get("/api/browser/reddit/login/start", method="POST", client="172.20.0.5",
+                                     headers={"X-Real-IP": "100.80.1.2"})[0], 200)   # the frontend: its client
+            self.assertEqual(raw_get("/api/browser/reddit/login/start", method="POST", client="172.20.0.5",
+                                     headers={"X-Real-IP": "192.168.1.20"})[0], 403)
+            self.assertEqual(raw_get("/api/browser/reddit/login/start", method="POST", client="172.20.0.5")[0], 403)
+
+    def test_the_ranges_are_a_setting(self):
+        from insight_core.utils.client_address import from_own_device
+        self.assertTrue(from_own_device("192.168.1.20", {}, proxies=(), env={"INSIGHT_LOGIN_ALLOWED_NETS": "192.168.1.0/24"}))
+        self.assertFalse(from_own_device("100.64.0.1", {}, proxies=(), env={"INSIGHT_LOGIN_ALLOWED_NETS": "192.168.1.0/24"}))
+        self.assertTrue(from_own_device("::ffff:127.0.0.1", {}, proxies=(), env={}))
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -214,6 +257,20 @@ class LoginWindowStream(unittest.TestCase):
 
         asyncio.run(go())
         self.assertEqual(self.seen_protocols, ["binary"])
+
+    def test_the_stream_refuses_a_device_outside_the_ranges(self):
+        call("POST", "/api/browser/reddit/login/start")
+        token = BrowserSessionsRepository(self.url).get("reddit").login_token
+
+        async def go():
+            with unittest.mock.patch.dict(os.environ, {"INSIGHT_LOGIN_ALLOWED_NETS": "100.64.0.0/10"}):
+                with self.assertRaises(Exception):
+                    async with self._connect(token) as ws:
+                        await ws.send(b"x")
+                        await asyncio.wait_for(ws.recv(), 3)
+
+        asyncio.run(go())
+        self.assertEqual(self.seen_protocols, [])   # the stand-in websockify was never dialled
 
 
 if __name__ == "__main__":

@@ -73,7 +73,7 @@ SELF_TYPES = frozenset({"text", "multi_media"})
 FEED_SETTING = "reddit_feed"
 HOME_FEED = f"{PAGE_ORIGIN}/"
 FEED_NAME = "Your Reddit feed"
-FEED_SCROLLS = 4
+FEED_SCROLLS = 2             # owner 2026-11-30: ~55 posts a read, twice a day
 FEED_INTERVAL_HOURS = 12
 SUBSCRIPTIONS_EVERY = timedelta(hours=20)
 

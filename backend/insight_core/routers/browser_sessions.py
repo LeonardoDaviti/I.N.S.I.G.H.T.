@@ -1,6 +1,8 @@
 """The browser sessions' routes (0293 slice 3: services/browser_sessions.py): an APIRouter included by main.py, under
 /api as Connections is (the API answers only its own machine and the frontend's nginx, DEPLOYMENT.md "Networking").
-Every route is 404 while the browser service is not configured.
+Every route is 404 while the browser service is not configured. The login routes and the window (files and stream)
+answer only the owner's own devices: the server itself or the Tailscale network by default
+(INSIGHT_LOGIN_ALLOWED_NETS; the client as INSIGHT's frontend proxy saw it, utils/client_address), else 403.
 
 GET  /api/browser                              {sites [...], pace, today, service_error}
 POST /api/browser/{site}/check                 the session asked now -> its row
@@ -20,7 +22,7 @@ import asyncio
 import contextlib
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -29,6 +31,19 @@ from insight_core.services.browser_sessions import BrowserSessions, NotConfigure
 router = APIRouter(tags=["browser"])
 _sessions: Optional[BrowserSessions] = None
 PASSED_HEADERS = ("content-type", "cache-control", "last-modified", "etag")
+
+
+def _own_device(client, headers) -> bool:
+    from insight_core.utils.client_address import from_own_device
+    return from_own_device(client.host if client else None, {k.lower(): v for k, v in headers.items()})
+
+
+def own_device(request: Request) -> None:
+    """The login routes and the window answer only the owner's own devices (utils/client_address: loopback and
+    Tailscale by default, INSIGHT_LOGIN_ALLOWED_NETS); anything else is 403, before any token is looked at."""
+    if not _own_device(request.client, request.headers):
+        raise HTTPException(status_code=403, detail="The login window opens only from your own devices "
+                                                    "(this server or your Tailscale network).")
 
 
 def sessions() -> BrowserSessions:
@@ -74,17 +89,17 @@ async def check(site: str):
     return await _answer(sessions().check(site))
 
 
-@router.post("/api/browser/{site}/login/start")
+@router.post("/api/browser/{site}/login/start", dependencies=[Depends(own_device)])
 async def login_start(site: str):
     return await _answer(sessions().login_start(site))
 
 
-@router.post("/api/browser/{site}/login/open")
+@router.post("/api/browser/{site}/login/open", dependencies=[Depends(own_device)])
 async def login_open(site: str, request: AddressRequest):
     return await _answer(sessions().login_open(site, request.address))
 
 
-@router.post("/api/browser/{site}/login/end")
+@router.post("/api/browser/{site}/login/end", dependencies=[Depends(own_device)])
 async def login_end(site: str):
     return await _answer(sessions().login_end(site))
 
@@ -131,7 +146,7 @@ def _window(token: str) -> BrowserSessions:
     return found
 
 
-@router.get("/api/browser/vnc/{token}/{path:path}")
+@router.get("/api/browser/vnc/{token}/{path:path}", dependencies=[Depends(own_device)])
 async def vnc_file(token: str, path: str):
     """noVNC's own files, as the service serves them during a login; nothing else, never outside one."""
     found = await asyncio.to_thread(_window, token)
@@ -148,6 +163,9 @@ async def vnc_stream(websocket: WebSocket, token: str):
     """The VNC stream both ways between the owner's page and the service's websockify, during a login only."""
     import websockets
 
+    if not await asyncio.to_thread(_own_device, websocket.client, websocket.headers):
+        await websocket.close(code=4403)
+        return
     try:
         found = await asyncio.to_thread(_window, token)
     except HTTPException:
