@@ -1,0 +1,148 @@
+"""Reddit discussions through the owner's browser session (0293 slice 4): Reddit is a discussion host whose read is
+the browser service's thread call (a fake: tests/_kind_fakes.FakeBrowser). A News post's thread is planned, read once
+through the call, capped at 200 comments / 60 top-level, stored and asked; the post's points refresh (a sighting
+"thread"); the News row's count says Reddit. Synthetic threads only; nothing reaches any real site.
+"""
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+from insight_core.ingestion import discussions as D
+from insight_core.ingestion.browser import BrowserLimited
+from insight_core.ingestion.gates import HostLimiter
+from insight_core.markx import discussions as MD, repo
+from insight_core.tests._db import db_url, insert_scratch_source
+from insight_core.tests._kind_fakes import FakeBrowser
+from insight_core.tests.test_markx_api import _Api, call
+
+POST_URL = "https://reddit.com/r/examplesub/comments/ex6/how_we_run_the_example_model_a/"
+THREAD_URL = "https://www.reddit.com/r/examplesub/comments/ex6/"
+ON = {"INSIGHT_BROWSER_URL": "http://browser:8790"}
+
+
+def thread_answer(n_top=4, replies=2, *, score="97", comments="30") -> dict:
+    """The service's thread answer: n_top top-level comments, each with `replies` replies, the first reply with one
+    of its own; page order."""
+    out = []
+    for i in range(n_top):
+        top = f"c{i}"
+        out.append({"id": f"t1_{top}", "parent": "t3_ex6", "author": f"reader_{i}", "score": str(50 - i), "depth": 0,
+                    "created": "2026-11-29T16:00:00.000000+0000", "text": f"Top comment {i} says the runtime is fast.",
+                    "html": f"<p>Top comment {i} says the runtime is fast. <a href=\"https://docs.example.org/{i}\">"
+                            "docs</a></p>", "links": [f"https://docs.example.org/{i}"]})
+        for j in range(replies):
+            out.append({"id": f"t1_{top}r{j}", "parent": f"t1_{top}", "author": f"replier_{i}_{j}", "score": "3",
+                        "depth": 1, "created": "2026-11-29T16:10:00.000000+0000", "text": f"A reply {j} to {i}.",
+                        "html": f"<p>A reply {j} to {i}.</p>", "links": []})
+            if j == 0:
+                out.append({"id": f"t1_{top}r{j}x", "parent": f"t1_{top}r{j}", "author": "deep", "score": "1",
+                            "depth": 2, "created": "2026-11-29T16:20:00.000000+0000", "text": "Deeper.",
+                            "html": "<p>Deeper.</p>", "links": []})
+    return {"state": "ok", "post": {"id": "t3_ex6", "score": score, "comments": comments,
+                                    "created": "2026-11-29T15:42:35.469000+0000"},
+            "comments": out, "clicks": 3, "actions": 4, "requests": 12}
+
+
+class Threads(unittest.TestCase):
+    def test_a_reddit_post_is_a_thread_only_with_the_browser(self):
+        with mock.patch.dict(os.environ, ON):
+            t = D.post_thread(POST_URL, {})
+            self.assertEqual((t.host, t.id, t.url, t.name), ("reddit", "ex6", THREAD_URL, "Reddit"))
+            self.assertIsNone(D.thread_of("https://reddit.com/r/examplesub/new/"))
+            self.assertEqual(D.comment_url(t, "c1"), THREAD_URL + "comment/c1/")
+        with mock.patch.dict(os.environ, {"INSIGHT_BROWSER_URL": ""}):
+            self.assertIsNone(D.post_thread(POST_URL, {}))
+
+    def test_the_answer_parsed_and_capped_at_200_and_60_top_level(self):
+        with mock.patch.dict(os.environ, ON):
+            t = D.thread_of(POST_URL)
+        parsed = D.parse(t, [thread_answer(n_top=4)])
+        self.assertEqual((parsed.total, parsed.post), (30, {"points": 97, "comments": 30}))
+        first = parsed.comments[0]
+        self.assertEqual((first.id, first.parent, first.author, first.score, first.replies, first.links),
+                         ("c0", None, "reader_0", 50, 3, ["https://docs.example.org/0"]))
+        self.assertEqual(parsed.comments[1].parent, "c0")
+        big = D.parse(t, [thread_answer(n_top=90, replies=3)])
+        kept = D.cap(big.comments)
+        self.assertEqual(len(kept), D.CAP)
+        self.assertEqual(sum(1 for c in kept if c.parent is None), D.TOP_LEVEL)
+
+
+class Pass(_Api):
+    def setUp(self):
+        super().setUp()
+        self.browser_env = mock.patch.dict(os.environ, ON)
+        self.browser_env.start()
+        self.addCleanup(self.browser_env.stop)
+        self.sub = insert_scratch_source(self.cur, platform="reddit", enabled=True,
+                                         settings_json=json.dumps({"display_name": "r/examplesub"}))
+        self.addCleanup(self.cur.execute, "DELETE FROM sources WHERE id = %s", (self.sub,))
+
+    def reddit_post(self, at=None):
+        pid = self.post(title="How we run the example model at home", source=self.sub, at=at)
+        self.cur.execute("UPDATE posts SET url = %s, metadata = %s::jsonb WHERE id = %s",
+                         (POST_URL, json.dumps({"reddit": {"points": 95, "comments": 28, "flair": "Question | Help"},
+                                                "sightings": [{"points": 95, "comments": 28, "seen_at": "x",
+                                                               "seen_on": "r/examplesub/new"}]}), pid))
+        return pid
+
+    def run_pass(self, now, browser):
+        return MD.run(db_url(), now=now, http=None, limiter=HostLimiter(D.FLOORS), browser=browser)
+
+    def test_a_news_post_is_planned_read_through_the_browser_stored_asked_and_its_points_refresh(self):
+        now = datetime.now(timezone.utc)
+        pid = self.reddit_post(at=now - timedelta(hours=1))
+        run = repo.start_run(self.cur, code_version="test", config={})
+        self.cur.execute("""INSERT INTO mx_news (run_id, id, first_at, voices, reports, shares, mentions, score, posts)
+                            VALUES (%s, %s, now(), 1, 1, 0, 0, 1, %s::jsonb)""",
+                         (run, pid, json.dumps([{"post_id": pid, "role": "report"}])))
+        browser = FakeBrowser()
+        browser.threads = [thread_answer()]
+        out = self.run_pass(now, browser)
+        self.assertEqual((out["planned"]["news"], out["fetched"], out["asked"]), (1, 1, 1))
+        self.assertEqual([c[0] for c in browser.calls], ["thread"])
+        self.assertEqual(browser.calls[0], ("thread", "reddit", THREAD_URL, D.THREAD_CLICKS, D.CAP, D.TOP_LEVEL))
+        self.cur.execute("SELECT kept, total, task_id FROM discussion_threads WHERE post_id = %s", (pid,))
+        kept, total, task_id = self.cur.fetchone()
+        self.assertEqual((kept, total), (16, 30))
+        task = repo.get_task(self.cur, task_id)
+        self.assertIn("THREAD: Reddit, 30 comments", task["input"])
+        self.cur.execute("SELECT metadata FROM posts WHERE id = %s", (pid,))
+        meta = self.cur.fetchone()[0]
+        self.assertEqual((meta["reddit"]["points"], meta["reddit"]["comments"], meta["reddit"]["flair"]),
+                         (97, 30, "Question | Help"))
+        self.assertEqual([s["seen_on"] for s in meta["sightings"]], ["r/examplesub/new", "thread"])
+        # the worker answers; the News row's count names Reddit
+        self.cur.execute("SELECT comment_id FROM discussion_comments WHERE post_id = %s AND author = 'reader_0'", (pid,))
+        c0 = "c" + self.cur.fetchone()[0]
+        self.lease("discussion")
+        answer = {"stance": "Agrees.", "points": [{"kind": "experience", "text": "It is fast for them.",
+                                                   "comments": [c0], "quote": "says the runtime is fast"}], "tools": []}
+        self.assertEqual(self.answer((task_id, answer))[1]["valid"], 1)
+        status, counts = call("GET", "/api/markx/discussions", query={"posts": pid})
+        self.assertEqual((status, counts), (200, {pid: {"points": 1, "total": 30, "name": "Reddit"}}))
+        v = call("GET", f"/api/markx/posts/{pid}/discussion")[1]
+        self.assertEqual(v["comments"][c0]["url"], THREAD_URL + "comment/c0/")
+
+    def test_a_limited_browser_is_a_failed_fetch_tried_later(self):
+        now = datetime.now(timezone.utc)
+        pid = self.reddit_post()
+        with self.conn.transaction():
+            MD.want(self.cur, pid)
+        browser = FakeBrowser(clock=lambda: now.timestamp())
+        browser.threads = [{"state": "limited", "until": now.timestamp() + 3600, "reason": "429"}]
+        out = self.run_pass(now + timedelta(minutes=1), browser)
+        self.assertEqual((out["fetched"], out["failed"]), (0, 1))
+        self.cur.execute("SELECT failures, next_at, last_error FROM discussion_threads WHERE post_id = %s", (pid,))
+        failures, nxt, error = self.cur.fetchone()
+        self.assertEqual(failures, 1)
+        self.assertIn("limited", error)
+        self.assertTrue(issubclass(BrowserLimited, Exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

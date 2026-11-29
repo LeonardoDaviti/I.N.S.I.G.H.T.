@@ -3,7 +3,10 @@
 One mechanism for every host in HOSTS, a small table: how to tell a thread's address (`thread_of`), the GETs that read
 it (`requests`) and how its answer becomes comments (`parse`). Hacker News: Algolia's item endpoint gives the whole tree
 in one GET, and the Firebase item gives the top-level comments in the site's own rank order (a second GET); Lobsters:
-the story's `.json` gives every comment with its score. No Reddit (every server path is blocked, plan/issues/0262).
+the story's `.json` gives every comment with its score. Reddit (0293) only through the owner's browser session, while
+the browser service is configured (every server path is blocked): the thread page read by the service's thread call
+(its click rule: only the comment tree's own loaders, biggest first, at most THREAD_CLICKS), which also gives the
+post's points and comment count (`Parsed.post`).
 
 Forums (v10.47, 0280 D1): a forum thread is a post (ingestion/kinds/forum.py reads it, its first message the text)
 and its replies are its discussion, by the forum software its metadata names (metadata.forum {software, thread}), on
@@ -41,6 +44,7 @@ class Host:
     floors: Dict[str, float]   # seconds between request starts, by request host (gates.HOST_FLOORS)
     forum: bool = False   # a forum software: the thread is on the forum's own site, which names it
     text: bool = False    # its answers are documents (a feed), not JSON
+    browser: bool = False  # read through the browser service's thread call (the owner's session), not GETs
 
 
 HN = Host("Hacker News", "hn", {"hn.algolia.com": 1.0, "hacker-news.firebaseio.com": 1.0})
@@ -48,7 +52,9 @@ LOBSTERS = Host("Lobsters", "lobsters", {"lobste.rs": 3.0})
 DISCOURSE = Host("Discourse", "discourse", {}, forum=True)
 FLARUM = Host("Flarum", "flarum", {}, forum=True)
 FLUXBB = Host("FluxBB", "fluxbb", {}, forum=True, text=True)
-HOSTS: Dict[str, Host] = {h.key: h for h in (HN, LOBSTERS, DISCOURSE, FLARUM, FLUXBB)}
+REDDIT = Host("Reddit", "reddit", {}, browser=True)
+HOSTS: Dict[str, Host] = {h.key: h for h in (HN, LOBSTERS, DISCOURSE, FLARUM, FLUXBB, REDDIT)}
+THREAD_CLICKS = 20        # a Reddit thread read's clicks, at most (lab: 226 of 388 comments in 19 clicks)
 FLOORS: Dict[str, float] = {k: v for h in HOSTS.values() for k, v in h.floors.items()}
 FORUM_FLOOR = 10.0        # seconds between request starts to a forum's site (a host FLOORS does not name): a FluxBB
                           # forum answered 429 after 11 requests 2 s apart and again after 7 more 5 s apart (2026-11-24);
@@ -64,6 +70,14 @@ def floor(host: str) -> float:
 
 _HN_ITEM = re.compile(r"^(?:www\.)?news\.ycombinator\.com$")
 _LOBSTERS = re.compile(r"^/s/([a-z0-9]{4,10})(?:/|$|\.json)")
+_REDDIT_HOSTS = frozenset({"reddit.com", "www.reddit.com", "old.reddit.com", "new.reddit.com"})
+_REDDIT_THREAD = re.compile(r"^/r/([A-Za-z0-9_]+)/comments/([a-z0-9]+)(?:/|$)")
+
+
+def reddit_on() -> bool:
+    """Reddit threads are read only through the browser service (INSIGHT_BROWSER_URL)."""
+    import os
+    return bool((os.environ.get("INSIGHT_BROWSER_URL") or "").strip())
 
 
 @dataclass(frozen=True)
@@ -96,6 +110,9 @@ def thread_of(url: Optional[str]) -> Optional[Thread]:
     if host in ("lobste.rs", "www.lobste.rs"):
         m = _LOBSTERS.match(parts.path)
         return Thread("lobsters", m.group(1), f"https://lobste.rs/s/{m.group(1)}") if m else None
+    if host in _REDDIT_HOSTS and reddit_on():
+        m = _REDDIT_THREAD.match(parts.path)
+        return Thread("reddit", m.group(2), f"https://www.reddit.com/r/{m.group(1)}/comments/{m.group(2)}/") if m else None
     return None
 
 
@@ -127,6 +144,8 @@ def _base(t: Thread, marker: str) -> str:
 
 def requests(t: Thread) -> List[str]:
     """The first GETs that read a thread, in order (a forum's further pages: `more`)."""
+    if t.host == "reddit":
+        return [t.url]
     if t.host == "hn":
         return [f"https://hn.algolia.com/api/v1/items/{t.id}",
                 f"https://hacker-news.firebaseio.com/v0/item/{t.id}.json"]
@@ -174,6 +193,8 @@ def comment_url(t: Thread, cid: str) -> str:
         return f"https://news.ycombinator.com/item?id={cid}"
     if t.host == "lobsters":
         return f"https://lobste.rs/c/{cid}"
+    if t.host == "reddit":
+        return f"{t.url}comment/{cid}/"
     if t.host == "discourse":
         return f"{_base(t, '/t/')}/t/{t.id}/{cid}"
     if t.host == "flarum":
@@ -201,6 +222,7 @@ class Parsed:
     created_at: Optional[datetime]  # the thread's
     title: Optional[str]
     comments: List[Comment]        # every comment read, before the cap
+    post: Optional[Dict[str, Any]] = None   # the post's own counts the thread page showed {points, comments}
 
 
 # ---- text ------------------------------------------------------------------------------------------
@@ -419,6 +441,54 @@ PARSERS: Dict[str, Callable[[List[Any]], Parsed]] = {"hn": _hn, "lobsters": _lob
                                                      "flarum": _flarum, "fluxbb": _fluxbb}
 
 
+def _int(v: Any) -> Optional[int]:
+    try:
+        return int(str(v).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _reddit_time(v: Any) -> Optional[datetime]:
+    text = str(v or "").strip()
+    if len(text) > 5 and text[-5] in "+-" and text[-3] != ":":
+        text = f"{text[:-2]}:{text[-2:]}"
+    return _when(text)
+
+
+def _reddit(answers: List[Any]) -> Parsed:
+    """The browser's thread answer: {post {score, comments, title, created}, comments [{id t1_…, parent t1_… | t3_…,
+    author, score, depth, created, text, html, links}]} in page order."""
+    got = answers[0] if answers and isinstance(answers[0], dict) else {}
+    post = got.get("post") or {}
+    out: List[Comment] = []
+    for c in got.get("comments") or []:
+        cid = str(c.get("id") or "").removeprefix("t1_")
+        if not cid:
+            continue
+        parent = str(c.get("parent") or "")
+        text, links = plain(c.get("html")) if c.get("html") else (c.get("text") or "", [])
+        out.append(Comment(cid, parent.removeprefix("t1_") if parent.startswith("t1_") else None, c.get("author"),
+                           _reddit_time(c.get("created")), text or c.get("text") or "", score=_int(c.get("score")),
+                           depth=_int(c.get("depth")) or 0, links=links or list(c.get("links") or [])))
+    kids: Dict[Optional[str], List[Comment]] = {}
+    for c in out:
+        kids.setdefault(c.parent, []).append(c)
+    for siblings in kids.values():
+        for rank, c in enumerate(siblings):
+            c.rank = rank
+
+    def under(c: Comment) -> int:
+        return sum(1 + under(k) for k in kids.get(c.id, []))
+    for c in out:
+        c.replies = under(c)
+    points, total = _int(post.get("score")), _int(post.get("comments"))
+    return Parsed(total if total is not None else len(out), _reddit_time(post.get("created")), post.get("title"), out,
+                  post={"points": points, "comments": total} if points is not None or total is not None else None)
+
+
+PARSERS["reddit"] = _reddit
+
+
 def parse(t: Thread, answers: List[Any]) -> Parsed:
     return PARSERS[t.host](answers)
 
@@ -474,6 +544,8 @@ async def read(t: Thread, get: Get) -> Parsed:
     """The thread read through `get` (a paced GET: the caller's limiter and KindHttp; JSON, else with text=True the
     document, for a host whose answers are documents), every GET in order, then its further pages (`more`). A
     missing rank (HN's second GET failing) or a later page failing still reads what came; the first failing raises."""
+    if HOSTS[t.host].browser:   # one call: the browser service reads the whole thread page
+        return parse(t, [await get(t.url, thread=True)])
     urls = requests(t)
     text = HOSTS[t.host].text
 

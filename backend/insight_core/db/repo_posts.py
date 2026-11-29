@@ -804,6 +804,24 @@ class PostsRepository:
         return [(column, value) for column, value in (a.split(" = ", 1) for a in assignments)]
 
     @staticmethod
+    def add_sighting(cur: Cursor, post_id: str, *, points: Optional[int], comments: Optional[int], seen_at: datetime,
+                     seen_on: str, counts_key: str = "reddit") -> bool:
+        """A stored post seen again outside its feed (its discussion's page, 0293): its latest counts in
+        metadata[counts_key] and one more sighting; the same sighting twice adds nothing. Whether it changed."""
+        sighting = json.dumps({"points": points, "comments": comments, "seen_at": seen_at.isoformat(),
+                               "seen_on": seen_on})
+        counts = json.dumps({k: v for k, v in (("points", points), ("comments", comments)) if v is not None})
+        cur.execute(f"""UPDATE posts SET metadata = metadata
+                            || jsonb_build_object(%(key)s::text, COALESCE(metadata -> %(key)s::text, '{{}}'::jsonb) || %(counts)s::jsonb,
+                                                  '{SIGHTINGS_KEY}', COALESCE(metadata -> '{SIGHTINGS_KEY}', '[]'::jsonb)
+                                                                     || jsonb_build_array(%(sighting)s::jsonb)),
+                               updated_at = now()
+                         WHERE id = %(id)s::uuid
+                           AND NOT COALESCE(metadata -> '{SIGHTINGS_KEY}', '[]'::jsonb) @> jsonb_build_array(%(sighting)s::jsonb)""",
+                    {"key": counts_key, "counts": counts, "sighting": sighting, "id": post_id})
+        return cur.rowcount > 0
+
+    @staticmethod
     def _sightings(row: str) -> str:
         """The metadata's sightings (SIGHTINGS_KEY) after a save: the stored ones, then the save's that are not among
         them (a save run twice adds nothing). A save with none keeps the stored ones."""

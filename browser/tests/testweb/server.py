@@ -11,6 +11,8 @@
   /r/examplesub/new/  a listing built from the shared records fixture: LISTING_FIRST posts, then LISTING_STEP more
                       on every ?every=N-th scroll, 2 s late (as Reddit's infinite listing)
   /article/cf         a normal article that loads Cloudflare's challenge-platform script (no challenge)
+  /r/examplesub/comments/ex6/thread/  a thread: 5 comments, loaders ("5 more replies", "2 more replies", the bottom
+                      "View more comments" bringing a "3 more replies"), each beside a permalink to /trap/<key>
   /hits               how many times each path was asked (the tests read it)
 """
 from __future__ import annotations
@@ -64,6 +66,48 @@ def listing(every: int = 1) -> str:
         .replace("EVERY_N", str(max(1, every))).replace("DELAY_N", str(LOAD_DELAY_MS))
 
 
+THREAD = """<html><head><title>How we run the example model at home : r/examplesub</title><style>
+shreddit-comment{display:block;margin-left:12px} body{min-height:3000px}</style></head><body>
+<shreddit-post id="t3_ex6" post-title="How we run the example model at home" score="97" comment-count="30"
+ created-timestamp="2026-11-29T15:42:35.469000+0000"></shreddit-post>
+<shreddit-comment-tree id="tree"></shreddit-comment-tree>
+<script>
+let n = 0;
+function comment(id, parent, depth, text) {
+  return `<shreddit-comment thingid="t1_${id}" parentid="${parent}" author="reader_${id}" score="${10 - depth}"
+    depth="${depth}" created="2026-11-29T16:0${depth}:00.000000+0000"><div slot="comment"><p>${text}
+    <a href="https://docs.example.org/${id}">a link</a></p></div><span class="kids" id="kids-${id}"></span></shreddit-comment>`;
+}
+function loader(key, label, parentId) {
+  // as Reddit: the loader's button opens replies in place; the permalink beside it leaves the page
+  return `<faceplate-partial loading="action" id="load-${key}"><button onclick="load('${key}')">${label}</button>
+    </faceplate-partial><a slot="more-comments-permalink" href="/trap/${key}">${label}</a>`;
+}
+const later = {
+  c2: () => [1,2,3,4,5].map(i => comment('c2r' + i, 't1_c2', 1, 'A reply ' + i + ' under the second.')).join(''),
+  c3: () => [1,2].map(i => comment('c3r' + i, 't1_c3', 1, 'A reply ' + i + ' under the third.')).join(''),
+  c5: () => [1,2,3].map(i => comment('c5r' + i, 't1_c5', 1, 'A reply ' + i + ' under the fifth.')).join(''),
+  more: () => [5,6,7,8].map(i => comment('c' + i, 't3_ex6', 0, 'Top comment ' + i + '.')).join(''),
+};
+function load(key) {
+  setTimeout(() => {
+    const at = document.getElementById('load-' + key);
+    const html = later[key]();
+    at.nextElementSibling && at.nextElementSibling.remove();
+    at.outerHTML = html;
+    if (key === 'more') document.getElementById('kids-c5').innerHTML = loader('c5', '3 more replies');
+  }, 1200);
+}
+document.getElementById('tree').innerHTML =
+  comment('c1', 't3_ex6', 0, 'Top comment 1.') + comment('c2', 't3_ex6', 0, 'Top comment 2.')
+  + comment('c3', 't3_ex6', 0, 'Top comment 3.') + comment('c4', 't3_ex6', 0, 'Top comment 4.')
+  + loader('more', 'View more comments');
+document.getElementById('kids-c1').innerHTML = comment('c1a', 't1_c1', 1, 'A reply under the first.');
+document.getElementById('kids-c2').innerHTML = loader('c2', '5 more replies');
+document.getElementById('kids-c3').innerHTML = loader('c3', '2 more replies');
+</script></body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args) -> None:
         pass
@@ -109,6 +153,10 @@ class Handler(BaseHTTPRequestHandler):
                               kind="application/json")
         if path.startswith("/login"):
             return self._send(200, "<html><head><title>Log in</title></head><body><form>log in</form></body></html>")
+        if path == "/r/examplesub/comments/ex6/thread/":
+            return self._send(200, THREAD)
+        if path.startswith("/trap/"):
+            return self._send(200, "<html><head><title>A permalink page</title></head><body>left</body></html>")
         if path == "/r/examplesub/new/":
             query = urllib.parse.parse_qs(self.path.partition("?")[2])
             return self._send(200, listing(int((query.get("every") or ["1"])[0])))

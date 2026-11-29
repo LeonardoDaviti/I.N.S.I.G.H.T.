@@ -10,6 +10,7 @@ and `actions` (what the reader did) for this call, and `state`: ok, limited (wit
   POST /session/status {site}                    -> {logged_in, as, checked_at, cookie_days_left, ...}
   POST /session/listing {site, url, known_ids, max_scrolls} -> {records, stopped_at_known, scrolls, ...}
   POST /session/login_open {site, address}       -> {logged_in, now_at, title, ...}  (a pasted magic link)
+  POST /session/thread {site, url, max_clicks, cap, top_level} -> {post, comments, clicks, ...}
   POST /session/login_start {site} / login_end {site}: the login window over noVNC (port 6080, only while logging in)
   POST /session/logout {site}                    -> the profile's cookies cleared
   GET  /pace / POST /pace {gap_min, gap_max, budget} -> the pace in force (INSIGHT's settings, bounded)
@@ -260,6 +261,124 @@ async def do_listing(body: Dict[str, Any]) -> Dict[str, Any]:
             context.remove_listener("response", counter.response)
 
 
+# A thread read (0293 slice 4): the lab's rule after its 157-click 429. Only a loader's own button inside the comment
+# tree is clicked (site.loader_selector), never a link; the biggest "N more replies" first, then the bottom loader
+# ("View more comments", after a scroll to the bottom); every click a paced action; at most MAX_CLICKS; the page's
+# address never changes (a read that left it stops).
+MAX_CLICKS = 20
+_PICK_JS = """([selector]) => {
+  const all = [...document.querySelectorAll(selector)].filter(b => !b.dataset.insightClicked && b.isConnected);
+  const n = b => { const m = (b.innerText || b.textContent || '').match(/(\\d[\\d,]*)\\s+more repl/i);
+                   return m ? parseInt(m[1].replace(/,/g, ''), 10) : -1; };
+  const numbered = all.filter(b => n(b) >= 0).sort((a, b) => n(b) - n(a));
+  const target = numbered[0] || all[all.length - 1];
+  if (!target) return null;
+  target.dataset.insightClicked = '1';
+  target.setAttribute('data-insight-target', '1');
+  return {replies: n(target), bottom: numbered.length === 0};
+}"""
+
+
+def _same_page(a: str, b: str) -> bool:
+    return a.split("#", 1)[0].rstrip("/") == b.split("#", 1)[0].rstrip("/")
+
+
+async def do_thread(body: Dict[str, Any]) -> Dict[str, Any]:
+    call = Call()
+    url = str(body.get("url") or "")
+    max_clicks = max(0, min(MAX_CLICKS, int(body.get("max_clicks") or MAX_CLICKS)))
+    cap = max(1, min(500, int(body.get("cap") or 200)))
+    top_cap = max(1, min(cap, int(body.get("top_level") or 60)))
+    empty = {"post": None, "comments": [], "clicks": 0}
+    try:
+        site = _site(body)
+        _own_address(site, url)
+        pace.check(site.name)
+        if not site.thread_js:
+            raise guard.Refused(f"{site.name} has no thread reader")
+    except guard.Refused as exc:
+        pace.count("refused")
+        return call.answer("refused", error=str(exc), **empty)
+    except pace_mod.Limited as exc:
+        return _limited(call, exc, **empty)
+    async with sessions.opened(site, keep=site.name in sessions.kept_open) as context:
+        if await session.session_cookie(context, site) is None:
+            return _logged_out(call, **empty)
+        counter = session.Counter(site)
+        context.on("request", counter.request)
+        context.on("response", counter.response)
+        clicks = 0
+        try:
+            page = session.page_of(context) or await context.new_page()
+            try:
+                await call.act(site.name)
+            except pace_mod.Limited as exc:
+                return _limited(call, exc, **empty)
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=session.PAGE_TIMEOUT_MS)
+            try:
+                await page.wait_for_selector(site.comment_selector, timeout=10000)
+            except Exception:  # noqa: BLE001 - a thread with no comments yet
+                pass
+            await page.wait_for_timeout(SETTLE_MS)
+            start = page.url
+            script = site.extractor(site.thread_js)
+
+            async def result(state: str, **fields: Any) -> Dict[str, Any]:
+                got = await page.evaluate(script)
+                call.requests = counter.requests
+                return call.answer(state, post=got.get("post"), comments=got.get("comments") or [], clicks=clicks,
+                                   **fields)
+
+            if "/login" in urllib.parse.urlsplit(page.url).path:
+                return _logged_out(call, **empty)
+            status = response.status if response else 0
+            if counter.limited or status == 429:
+                return call.answer("limited", until=pace.limit(site.name, "429"), reason="429", **empty)
+            mark = challenge.marker(await page.content())
+            if mark or status == 403:
+                until = pace.limit(site.name, "challenge" if mark else "403")
+                return call.answer("challenged", until=until, marker=mark, status=status, **empty)
+            while clicks < max_clicks:
+                counts = await page.evaluate(
+                    "(sel) => { const cs = [...document.querySelectorAll(sel)];"
+                    " return [cs.length, cs.filter(c => (c.getAttribute('depth') || '0') === '0').length]; }",
+                    site.comment_selector)
+                if counts[0] >= cap or counts[1] >= top_cap:
+                    break
+                target = await page.evaluate(_PICK_JS, [site.loader_selector])
+                if target is None:
+                    break
+                try:
+                    await call.act(site.name)
+                except pace_mod.Limited as exc:
+                    return await result("limited", until=exc.until, reason=exc.reason)
+                if target.get("bottom"):
+                    await page.mouse.wheel(0, await page.evaluate(_TO_BOTTOM_JS))
+                handle = await page.query_selector('[data-insight-target="1"]')
+                if handle is not None:
+                    await handle.evaluate("b => b.removeAttribute('data-insight-target')")
+                    try:
+                        await handle.click(timeout=5000)
+                    except Exception:  # noqa: BLE001 - it went away (loaded by itself): the next one
+                        pass
+                clicks += 1
+                try:
+                    await page.wait_for_function(f"(n) => ({_COUNT_JS})({json.dumps(site.comment_selector)}) > n",
+                                                 arg=counts[0], timeout=GROW_WAIT_MS)
+                    await page.wait_for_timeout(SETTLE_MS)
+                except Exception:  # noqa: BLE001 - nothing new from this one
+                    pass
+                if not _same_page(page.url, start):
+                    return call.answer("error", error="the page left the thread", clicks=clicks,
+                                       post=None, comments=[], now_at=page.url[:200])
+                if counter.limited:
+                    return await result("limited", until=pace.limit(site.name, "429"), reason="429")
+            return await result("ok")
+        finally:
+            context.remove_listener("request", counter.request)
+            context.remove_listener("response", counter.response)
+
+
 async def do_login_open(body: Dict[str, Any]) -> Dict[str, Any]:
     """Open an address the owner pasted (a magic login link) in the session's window."""
     call, address = Call(), str(body.get("address") or "")
@@ -364,6 +483,7 @@ ROUTES: Dict[tuple, Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = {
     ("POST", "/session/status"): do_status, ("POST", "/session/listing"): do_listing,
     ("POST", "/session/login_open"): do_login_open, ("POST", "/session/login_start"): do_login_start,
     ("POST", "/session/login_end"): do_login_end, ("POST", "/session/logout"): do_logout,
+    ("POST", "/session/thread"): do_thread,
     ("GET", "/pace"): do_pace, ("POST", "/pace"): do_pace,
 }
 

@@ -1,4 +1,5 @@
-"""Discussions (issue 0280): a post's Hacker News or Lobsters thread, or a forum thread's own replies (v10.47), fetched
+"""Discussions (issue 0280): a post's Hacker News, Lobsters or Reddit (0293, through the owner's browser session) thread,
+or a forum thread's own replies (v10.47), fetched
 while young, read once by Haiku for what it adds beyond the post, shown folded on the post page.
 
 Which threads: a post with a thread (ingestion/discussions.post_thread) that a reader opened (`want`, from the post
@@ -38,7 +39,8 @@ POST_CHARS = 2000             # the post's text the question shows
 INPUT_CHARS = 60000           # the question's comments, at most (the rest are not shown)
 FAIL_STOP = 3                 # a thread failing this often in a row is not fetched again
 ASKED = -1                    # a reader's thread is leased before the planned ones (0)
-PATTERN = r"(news\.ycombinator\.com/item|lobste\.rs/s/)"   # a cheap SQL pre-filter (forums: metadata)
+PATTERN = r"(news\.ycombinator\.com/item|lobste\.rs/s/|reddit\.com/r/[^/]+/comments/)"   # a cheap SQL pre-filter
+                                                                                   # (forums: metadata)
 
 
 def next_fetch(created: Optional[datetime], now: datetime) -> Optional[datetime]:
@@ -135,6 +137,10 @@ def store(cur: Cursor, post_id: str, parsed: D.Parsed, now: datetime, fallback: 
             cur.execute("""INSERT INTO discussion_links (post_id, comment_id, url) VALUES (%s, %s, %s)
                            ON CONFLICT DO NOTHING""", (post_id, c.id, url[:2000]))
     created = parsed.created_at or fallback
+    if parsed.post:   # the thread page's counts are the post's latest: a sighting, never a second post (0293)
+        from insight_core.db.repo_posts import PostsRepository
+        PostsRepository.add_sighting(cur, post_id, points=parsed.post.get("points"),
+                                     comments=parsed.post.get("comments"), seen_at=now, seen_on="thread")
     size = sum(len(c.text.encode("utf-8")) for c in kept)
     cur.execute("""UPDATE discussion_threads SET fetched_at = %s, fetches = fetches + 1, failures = 0, last_error = NULL,
                           created_at = COALESCE(%s, created_at), total = %s, kept = %s, bytes = %s, next_at = %s
@@ -222,7 +228,7 @@ def due(cur: Cursor, now: datetime, limit: int = PASS_THREADS) -> List[Tuple[str
     return [(pid, D.Thread(host, tid, url), at) for pid, host, tid, url, at in cur.fetchall()]
 
 
-async def _pass(db_url: str, now: datetime, http: Any, limiter: Any) -> Dict[str, Any]:
+async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: Any = None) -> Dict[str, Any]:
     from insight_core.db import database
     from insight_core.ingestion.http import HttpError
     from urllib.parse import urlsplit
@@ -231,8 +237,17 @@ async def _pass(db_url: str, now: datetime, http: Any, limiter: Any) -> Dict[str
         todo = due(cur, now)
     out: Dict[str, Any] = {"planned": planned, "fetched": 0, "failed": 0, "requests": 0, "asked": 0, "bytes": 0}
 
-    async def get(url: str, text: bool = False) -> Any:
+    async def get(url: str, text: bool = False, thread: bool = False) -> Any:
         host = urlsplit(url).hostname or ""
+        if thread:   # the browser service paces its own session; its limited answer is the limiting HttpError
+            if browser is None:
+                raise HttpError("Reddit threads need the browser service")
+            out["requests"] += 1
+            answer = await browser.thread("reddit", url, D.THREAD_CLICKS, D.CAP, D.TOP_LEVEL)
+            browser.raise_for(answer, url)
+            if answer.get("state") != "ok":
+                raise HttpError(f"Reddit's browser session: {answer.get('state')}")
+            return answer
         async with limiter.slot(host, D.floor(host)):
             out["requests"] += 1
             try:
@@ -261,13 +276,16 @@ async def _pass(db_url: str, now: datetime, http: Any, limiter: Any) -> Dict[str
     return out
 
 
-def run(db_url: str, *, now: Optional[datetime] = None, http: Any = None, limiter: Any = None) -> Dict[str, Any]:
-    """One pass (the jobs process): plan, then fetch the due threads, each stored and asked in its own transaction."""
+def run(db_url: str, *, now: Optional[datetime] = None, http: Any = None, limiter: Any = None,
+        browser: Any = None) -> Dict[str, Any]:
+    """One pass (the jobs process): plan, then fetch the due threads, each stored and asked in its own transaction.
+    `browser`: the browser service's client for Reddit threads (default: the configured one)."""
+    from insight_core.ingestion import browser as browser_mod
     from insight_core.ingestion.gates import HostLimiter
     from insight_core.ingestion.http import KindHttp
     t0 = time.monotonic()
     out = asyncio.run(_pass(db_url, now or datetime.now(timezone.utc), http or KindHttp(),
-                            limiter or HostLimiter(D.FLOORS)))
+                            limiter or HostLimiter(D.FLOORS), browser or browser_mod.configured()))
     out["seconds"] = round(time.monotonic() - t0, 1)
     return out
 

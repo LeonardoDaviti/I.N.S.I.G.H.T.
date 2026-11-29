@@ -318,6 +318,44 @@ class D_Session(unittest.TestCase):
         print("\n  login kept: new container, stop+start, kill+start")
 
 
+class D_SessionThread(unittest.TestCase):
+    """A thread read (slice 4) on the logged-in session, before D_Settings logs it out."""
+    URL = "http://testweb:8000/r/examplesub/comments/ex6/thread/"
+
+    def test_1_every_loader_biggest_first_never_a_permalink(self):
+        before = sum(v for k, v in hits().items() if k.startswith("/trap/"))
+        got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": self.URL, "max_clicks": 20, "cap": 200,
+                                                    "top_level": 60})
+        self.assertEqual(got["state"], "ok", got.get("error"))
+        ids = [c["id"] for c in got["comments"]]
+        self.assertEqual(len(ids), 19)
+        self.assertEqual(len(set(ids)), 19)
+        self.assertEqual(sum(1 for c in got["comments"] if c["depth"] == 0), 8)
+        self.assertEqual(got["clicks"], 4)
+        self.assertEqual(got["actions"], 1 + got["clicks"])
+        self.assertEqual((got["post"]["score"], got["post"]["comments"]), ("97", "30"))
+        reply = next(c for c in got["comments"] if c["id"] == "t1_c2r1")
+        self.assertEqual((reply["parent"], reply["author"], reply["depth"]), ("t1_c2", "reader_c2r1", 1))
+        self.assertIn("A reply 1 under the second.", reply["text"])
+        self.assertEqual(reply["links"], ["https://docs.example.org/c2r1"])
+        self.assertEqual(sum(v for k, v in hits().items() if k.startswith("/trap/")), before)   # no permalink opened
+        times = call(SVC, "GET", "/stats")["recent_actions"]["reddit"][-got["actions"]:]
+        self.assertTrue(min(b - a for a, b in zip(times, times[1:])) >= 3.0)
+
+    def test_2_the_cap_stops_the_clicks(self):
+        got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": self.URL, "max_clicks": 20, "cap": 10,
+                                                    "top_level": 60})
+        self.assertEqual((got["state"], got["clicks"], len(got["comments"])), ("ok", 1, 10))
+        got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": self.URL, "max_clicks": 2, "cap": 200,
+                                                    "top_level": 60})
+        self.assertEqual((got["state"], got["clicks"]), ("ok", 2))
+
+    def test_3_a_thread_elsewhere_is_refused(self):
+        got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": "http://limitweb:8000/r/x/comments/y/",
+                                                    "max_clicks": 2})
+        self.assertEqual((got["state"], got["actions"]), ("refused", 0))
+
+
 class D_Settings(unittest.TestCase):
     """The settings page's calls (slice 3), after the session tests: pace, the login window, log out."""
 

@@ -407,7 +407,11 @@ minutes at most; noVNC is never a published port). Type the password into the si
 magic link into the box. The same section shows "Reddit: logged in as … · cookie N days left", the last error and any
 pause, logs out (the profile's cookies cleared) and sets the pace (actions a day per site, at most 2,000; seconds
 between actions, never under 3), kept by INSIGHT (`system_settings.browser_pace`) and by the service across restarts.
-The API's WebSocket for the window needs the `websockets` package (requirements.txt) and nginx's `/api` upgrade
+Reddit discussions (the post page's Discussion and News rows' "discussion: N points") are read through the same
+session: a Reddit post in News or a track while young, or one you open, gets its thread page read once per planned
+fetch (2 h, 12 h, 48 h after it began), clicking only the comment tree's own "more replies" loaders, biggest first, at
+most 20 clicks, 200 comments and 60 top-level kept; the thread's points and comment count refresh the post (a
+sighting "thread"). The API's WebSocket for the window needs the `websockets` package (requirements.txt) and nginx's `/api` upgrade
 headers (frontend/nginx.conf has them).
 
 ## Mark X Shadow (issue 0086): off by default
