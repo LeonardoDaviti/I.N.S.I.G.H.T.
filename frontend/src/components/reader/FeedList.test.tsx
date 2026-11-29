@@ -539,3 +539,22 @@ describe('FeedList', () => {
     expect(within(list).queryByText('Lesswrong')).toBeNull();
   });
 });
+
+describe('old finds (0286)', () => {
+  it("an archive read's old finds of one source fold into one line and open with Show (folded, they are no rows: j never lands on them)", async () => {
+    const found = new Date().toISOString();
+    const old = (n: number, year: number) => feedItem({ id: ID(n), title: `Press release ${n}`, source_id: 'stripe',
+      source_display_name: 'Stripe Newsroom', sort_at: found, published_at: `${year}-02-0${n}T00:00:00Z` });
+    const getFeed = vi.fn().mockResolvedValue(feedPage([feedItem({ id: ID(1), title: 'Fresh post', sort_at: found, published_at: found }),
+      old(2, 2022), old(3, 2023), old(4, 2023), feedItem({ id: ID(5), title: 'Another fresh post', sort_at: found, published_at: found })]));
+    setup({ getFeed });
+    const line = await screen.findByText(/Found 3 older posts from Stripe Newsroom · published 2022–2023/);
+    expect(line).toBeInTheDocument();
+    expect(screen.queryByText('Press release 2')).toBeNull();
+    const titles = () => screen.getAllByRole('article').map((row) => within(row).getByRole('heading').textContent);
+    expect(titles()).toEqual(['Fresh post', 'Another fresh post']);
+    await userEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(titles()).toEqual(['Fresh post', 'Press release 2', 'Press release 3', 'Press release 4', 'Another fresh post']);
+    expect(screen.queryByText(/Found 3 older posts/)).toBeNull();
+  });
+});

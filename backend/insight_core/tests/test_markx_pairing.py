@@ -43,7 +43,8 @@ class Table(unittest.TestCase):
         old = OLD_D.Config()
         self.assertEqual({k: v for k, v in asdict(D.Config()).items() if k not in ("roundup_first", "connect_settle_below",
                                                                          "connect_shadow_below", "tau_refuse", "reask_unquoted",
-                                                                         "overlap_min", "overlap_share")},
+                                                                         "overlap_min", "overlap_share",
+                                                                         "event_key_merges", "related_keys")},
                          asdict(old))   # new fields
         self.assertEqual((same.min_words, same.document_window), (old.min_words, timedelta(days=old.document_days)))
         self.assertEqual((conn.story_cosine, conn.story_window, conn.min_voices),
@@ -104,7 +105,8 @@ def _old(config: D.Config) -> OLD_D.Config:
     new = ("roundup_first", "connect_settle_below", "connect_shadow_below",   # new rules
            "tau_refuse",   # the refusals' bar (stored only)
            "reask_unquoted",   # unquoted earlier-guide answers asked again
-           "overlap_min", "overlap_share")   # overlapping stories are one (0280 K1)
+           "overlap_min", "overlap_share",   # overlapping stories are one (0280 K1)
+           "event_key_merges", "related_keys")   # one event key, one merge question; one subject, a connect (0286)
     return OLD_D.Config(**{k: v for k, v in asdict(config).items() if k not in new})
 
 
@@ -324,7 +326,8 @@ class DecisionRun(_World):
         for config in (D.Config(), D.Config(document_merges=True, connect_lo=0.5, story_days=5)):
             old_cfg = _old(config)
             # new gates off (the overlap's merge3 questions are a pass the legacy copy never asks)
-            config = replace(config, roundup_first=False, connect_settle_below=None, overlap_min=0)
+            config = replace(config, roundup_first=False, connect_settle_below=None, overlap_min=0,
+                             event_key_merges=False, related_keys=False)
             self.cur.execute("SAVEPOINT pairing_run")
             # the legacy copy's Later developments stage is a no-op here
             with mock.patch.object(later_mod, "stage", lambda *a, **k: {}, create=True):

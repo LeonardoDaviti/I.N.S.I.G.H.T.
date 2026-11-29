@@ -52,4 +52,6 @@ test('carriedLine: who else reposted it, from whom, quoting whom (issues 0066, 0
   assert.equal(carriedLine({ byline: { ...repost, quoting: '@other' } }), '↻ from @acme, quoting @other');
   assert.equal(carriedLine({ byline: own }), null);
   assert.equal(carriedLine({}), null);
+  // the author's own tweet other sources reposted: they are no voice of its story, so the row names them (0286)
+  assert.equal(carriedLine({ byline: own, reposted_by: ['toolsmith_pete'] }), '↻ reposted by @toolsmith_pete');
 });

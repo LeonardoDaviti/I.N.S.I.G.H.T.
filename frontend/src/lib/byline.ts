@@ -37,9 +37,12 @@ export const carried = (post: HasByline) => Boolean(post.byline?.author);
 
 /** "↻ from @tl_codex"; "↻ @toolsmith_pete, from @tl_codex" when other accounts of yours reposted it too;
  *  ", quoting @x" when it quotes one; null for the feed's own post that quotes none. */
-export function carriedLine(post: HasByline & { repost?: Repost | null }): string | null {
+export function carriedLine(post: HasByline & { repost?: Repost | null; reposted_by?: string[] | null }): string | null {
   const b = post.byline;
   if (!b) return null;
+  // its author's own tweet that other sources of yours reposted: they are no voice of its story, so the row says so
+  // (0286)
+  if (!b.author && post.reposted_by?.length) return `↻ reposted by @${post.reposted_by.join(', @')}`;
   const others = post.repost?.by.length ? `@${post.repost.by.join(', @')}, ` : '';
   const from = b.author ? `↻ ${others}from ${sourceLabel(b.author)}` : null;
   const quote = b.quoting ? `quoting ${b.quoting}` : null;

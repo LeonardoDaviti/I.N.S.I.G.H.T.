@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 
 import { useApi } from '../../services/ApiContext';
 import type { FeedItem, NewsMark, NewsOrder, NewsPage } from '../../services/api';
+import type { MarkxNewsSections } from '../../services/markx';
 import { discussionWords, rowPosts } from '../../lib/discussion';
 import { FEED_ROOT_KEY } from '../../hooks/useFeed';
 import { useReaderMutations, type UnreadChange } from '../../hooks/useReaderMutations';
@@ -16,6 +17,7 @@ import { useAnnounce } from './LiveRegion';
 import { PostList } from './FeedList';
 
 const ConfirmDialog = lazy(() => import('../ops/ConfirmDialog'));
+const MarkXNews = lazy(() => import('../markx/MarkXNews'));
 const YourInterests = lazy(() => import('./YourInterests'));
 const UNDO_MS = 5_000;
 
@@ -48,6 +50,20 @@ function storyLine(item: FeedItem): string | undefined {
 }
 
 const RANKED = { name: 'News', sectionOf, storyLine };
+
+/** "In sections" (0286): Haiku's sections in their order, the rows no answer placed yet first ("New since"); inside
+ *  each, News' own order. A row is its section's by its row id (the story's id). */
+function inSections(items: FeedItem[], sections: MarkxNewsSections): FeedItem[] {
+  const title = sectionTitles(sections);
+  const order = new Map<string, number>([['New since', -1], ...sections.groups.map((g, n) => [g.title, n] as [string, number])]);
+  return [...items].sort((a, b) => (order.get(title(a)) ?? -1) - (order.get(title(b)) ?? -1));
+}
+
+function sectionTitles(sections: MarkxNewsSections | null | undefined): (item: FeedItem) => string {
+  const of = new Map<string, string>();
+  for (const g of sections?.groups ?? []) for (const id of g.rows) of.set(id, g.title);
+  return (item: FeedItem) => (item.story ? of.get(item.story.id) : undefined) ?? 'New since';
+}
 const DISCUSSION_POSTS = 200;   // the counts' query names at most this many posts (the API's cap)
 const ORDERS: NewsOrder[] = ['personal', 'ranked', 'coverage'];
 const ORDER_WORDS: Record<NewsOrder, string> = { personal: 'For you', ranked: 'Global only', coverage: 'By coverage' };
@@ -76,6 +92,8 @@ export default function NewsList({ scope, unread = false, helpOpen, onHelpOpenCh
   const [confirm, setConfirm] = useState(false);
   const [confirmUsed, setConfirmUsed] = useState(false);
   const [interestsOpen, setInterestsOpen] = useState(false);   // v10.43: "Your interests"
+  const [sectioned, setSectioned] = useState(false);   // 0286: Haiku's sections of Mark X's rows
+  const [howBuilt, setHowBuilt] = useState(false);     // 0286: Mark X's own view of the rows, in place
   if (confirm && !confirmUsed) setConfirmUsed(true);
   const query = useInfiniteQuery({
     queryKey: newsKey(scope, mark, order, unread),
@@ -87,11 +105,14 @@ export default function NewsList({ scope, unread = false, helpOpen, onHelpOpenCh
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+  const sections = query.data?.pages[0]?.sections;
+  const canSection = Boolean(sections?.at && sections.groups.length);
   const derived = useMemo(() => {
-    const items: FeedItem[] = inNewsParts(query.data?.pages.flatMap((page) => page.items) ?? []);
+    const loaded = query.data?.pages.flatMap((page) => page.items) ?? [];
+    const items: FeedItem[] = sectioned && canSection && sections ? inSections(loaded, sections) : inNewsParts(loaded);
     const entries: ContextEntry[] = items.map((item) => ({ id: item.id, pageCursor: null }));
     return { items, groups: [], entries };
-  }, [query.data]);
+  }, [query.data, sectioned, canSection, sections]);
   const oneSource = scope.startsWith('source:');
   const first = query.data?.pages[0];
   const older = mark === 'ix';
@@ -146,14 +167,16 @@ export default function NewsList({ scope, unread = false, helpOpen, onHelpOpenCh
     staleTime: 5 * 60_000,
   });
   const counts = discussions.data;
+  const sectionTitle = useMemo(() => sectionTitles(sections), [sections]);
   const ranked = useMemo(() => ({
     ...RANKED, rows: true, markAll: askMarkAll,
+    sectionOf: sectioned && canSection ? (item: FeedItem) => sectionTitle(item) : RANKED.sectionOf,
     storyLine: (item: FeedItem) => {
       const line = storyLine(item);
       const talk = discussionWords(item, counts);
       return line && talk ? `${line} · ${talk}` : line;
     },
-  }), [askMarkAll, counts]);
+  }), [askMarkAll, counts, sectioned, canSection, sectionTitle]);
 
   return (
     <>
@@ -203,9 +226,31 @@ export default function NewsList({ scope, unread = false, helpOpen, onHelpOpenCh
               </button>
             </>
           ) : null}
+          {canSection && !older && !howBuilt ? (
+            <>
+              {' · '}
+              <button type="button" aria-pressed={sectioned} className="underline underline-offset-2 hover:text-fg-1"
+                onClick={() => setSectioned(!sectioned)}>
+                {sectioned ? 'By time' : 'In sections'}
+              </button>
+            </>
+          ) : null}
+          {first?.mark === 'x' && !older ? (
+            <>
+              {' · '}
+              <button type="button" aria-pressed={howBuilt} className="underline underline-offset-2 hover:text-fg-1"
+                onClick={() => setHowBuilt(!howBuilt)}>
+                {howBuilt ? 'Back to News' : 'How Mark X built it'}
+              </button>
+            </>
+          ) : null}
         </p>
       ) : null}
       {interestsOpen && shownOrder ? <Suspense fallback={null}><YourInterests /></Suspense> : null}
+    {howBuilt ? (
+      // every row with its tag against Mark IX, each post's why, what Mark IX had and left out (the old Mark X page)
+      <Suspense fallback={null}><MarkXNews /></Suspense>
+    ) : (
     <PostList
       feed={{ ...query, ...derived }}
       scope={scope}
@@ -223,6 +268,7 @@ export default function NewsList({ scope, unread = false, helpOpen, onHelpOpenCh
       onHelpOpenChange={onHelpOpenChange}
       onUnreadDelta={onUnreadDelta}
     />
+    )}
     <Suspense fallback={null}>
       {confirmUsed ? (
         <ConfirmDialog

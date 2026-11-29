@@ -231,6 +231,19 @@ class Rules(unittest.TestCase):
                           documents=lambda a, b: "h" in a and "a" in b or "h" in b and "a" in a)
         self.assertEqual({(q.story, q.other) for q in qs}, {("A", "g")})
 
+    def test_the_second_pass_asks_two_first_pass_stories_with_one_event_key(self):
+        """0286: two stories Mark IX made of one launch never met in the second pass (only a story made of lone posts
+        was compared); a pair with one event key is asked there, any two 2+ voice stories, once."""
+        first = D.decide(self.posts, self.stories, [])
+        never = lambda a, b: None   # noqa: E731
+        made = {s["story"] for s in first.stories(self.posts) if s["story"] in first.ix
+                and D.voices(self.posts, s["posts"]) >= D.Config().same_story().min_voices}
+        x, y = sorted(made)[:2]
+        self.assertEqual(D.plan_pass2(self.posts, first, never), [], "no lone-post story: nothing")
+        qs = D.plan_pass2(self.posts, first, never, keyed=[(x, y), (y, x), ("A", "nowhere")])
+        self.assertEqual([(q.type, q.second) for q in qs], [("merge", True)])
+        self.assertEqual({qs[0].story, qs[0].other}, {x, y})
+
     def test_merges_at_085_and_a_development_is_a_connection(self):
         m = D.Question("merge:A:E", "merge", story="A", other="E")
         out = D.decide(self.posts, self.stories, [(m, v("same_event", 0.85))])

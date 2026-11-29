@@ -44,8 +44,9 @@ function weekStart(date: Date): Date {
  * "Week of 12 Oct" per earlier week. `rank` orders the parts, newest first.
  */
 export function newsPart(news: Pick<NewsScore, 'part' | 'first_at'> & { notable?: boolean }, now: Date = new Date()): { label: string; rank: number } {
-  // The significant rows coverage alone would bury, above every part.
-  if (news.notable) return { label: NOTABLE, rank: -1 };
+  // The significant rows of the week coverage alone would bury: after the last 48 hours, above the older parts
+  // (0286: above every part, five rows of Nov 23-25 sat over all of Nov 27-28).
+  if (news.notable) return { label: NOTABLE, rank: 0.5 };
   if (news.part === 'recent') return { label: 'Last 48 hours', rank: 0 };
   const thisWeek = weekStart(now);
   const began = new Date(news.first_at);

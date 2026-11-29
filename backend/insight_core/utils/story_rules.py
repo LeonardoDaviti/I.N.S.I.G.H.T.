@@ -488,8 +488,9 @@ def grouping(posts: Sequence[StoryPost], *, replies: Optional[Dict[str, str]] = 
         return out
 
     def is_story(group_posts: Sequence[StoryPost]) -> bool:
-        """2+ sources (a reposter counts; a Saved page doesn't), or one account's thread or self-quote."""
-        return len({s for p in group_posts if p.kind != "saved" for s in (p.source_id, *p.other_sources)}) >= 2 \
+        """2+ sources (a tweet another source wrote counts as its author's; a reposter and a Saved page don't, 0286),
+        or one account's thread or self-quote."""
+        return len({p.author_source or p.source_id for p in group_posts if p.kind != "saved"}) >= 2 \
             or any(why[p.id] & {"thread", "quote"} for p in group_posts)
 
     members = grouped()
@@ -674,19 +675,30 @@ def text_chars_sql(text: str) -> str:
 def named_voices(posts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """A story's voices as named, one item each (voice.count's): {id, name, place, with}, named by the first post's
     source (a Reddit author as u/<author>, `place` its subreddit), `with` its other sources; followed sources' voices
-    first, then Reddit posters'. `posts` in naming order: {source_id, name, kind, voice, text_key, others}."""
+    first, then Reddit posters'. `posts` in naming order: {source_id, name, kind, voice, text_key, others}; an other
+    marked `author` wrote the post's tweet: the post is that author's voice, named first, and the post's own source
+    and its reposters go `with` it, never voices of their own (0286, voice.py)."""
     items = []
+    lead: Dict[Tuple[int, int], int] = {}   # a post's group item named first: its tweet's author
     for i, p in enumerate(posts):
         if p["kind"] == "saved":
             continue
-        items.append(((i, -1), p["text_key"], p.get("owner") or p["voice"]))
-        items += [((i, j), None, s.get("owner") or voice.source_key(s["id"])) for j, s in enumerate(p["others"])]
+        author = next((j for j, s in enumerate(p["others"]) if s.get("author")), None)
+        a = p["others"][author] if author is not None else None
+        key = (a.get("owner") or voice.source_key(a["id"])) if a else (p.get("owner") or p["voice"])
+        items.append(((i, -1), p["text_key"], key))
+        items += [((i, j), None, key) for j in range(len(p["others"]))]
+        if author is not None:
+            lead[(i, -1)] = author
     followed, reddit = [], []
     for group in voice.groups(items):
         sources = [{"id": posts[i]["source_id"], "name": posts[i]["name"]} if j < 0 else
-                   {k: v for k, v in posts[i]["others"][j].items() if k != "owner"} for i, j in group]
-        # one owner's channels are one voice, named by a followed channel before a Reddit post
-        k = next((k for k, (i, j) in enumerate(group) if not (j < 0 and posts[i]["kind"] == "reddit")), 0)
+                   {k: v for k, v in posts[i]["others"][j].items() if k not in ("owner", "author")} for i, j in group]
+        # one owner's channels are one voice, named by a followed channel before a Reddit post; a tweet's voice by its
+        # author
+        k = next((k for k, (i, j) in enumerate(group) if j >= 0 and lead.get((i, -1)) == j), None)
+        if k is None:
+            k = next((k for k, (i, j) in enumerate(group) if not (j < 0 and posts[i]["kind"] == "reddit")), 0)
         group, sources = [group[k], *group[:k], *group[k + 1:]], [sources[k], *sources[:k], *sources[k + 1:]]
         (i, j), first = group[0], dict(sources[0])
         if j < 0 and voice.is_poster(posts[i]["voice"]):

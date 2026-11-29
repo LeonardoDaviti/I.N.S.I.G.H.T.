@@ -359,7 +359,18 @@ class YouTubeService:
     def _normalize_channel_ref(self, source_handle: str) -> Dict[str, Any]:
         parsed = urllib.parse.urlparse(source_handle)
         if "youtube.com" in (parsed.netloc or "") and parsed.path == "/feeds/videos.xml":
-            channel_id = urllib.parse.parse_qs(parsed.query).get("channel_id", [None])[-1]
+            query = urllib.parse.parse_qs(parsed.query)
+            channel_id = query.get("channel_id", [None])[-1]
+            playlist_id = query.get("playlist_id", [None])[-1]
+            if playlist_id and not channel_id:
+                # a playlist's own feed (0286: Unbounce's "Unprompted" is a playlist of its channel): read the playlist
+                return {
+                    "source_handle": source_handle,
+                    "channel_id": None,
+                    "playlist_id": playlist_id,
+                    "channel_url": f"https://www.youtube.com/playlist?list={playlist_id}",
+                    "rss_url": source_handle,
+                }
             if not channel_id:
                 raise ValueError(f"Invalid YouTube RSS URL: {source_handle}")
             return {
@@ -429,10 +440,9 @@ class YouTubeService:
                 else self.ytdlp_channel_scan_timeout_seconds
             )
 
-        info = self._run_ytdlp_json(
-            args + [f"{channel_url.rstrip('/')}/videos"],
-            timeout=timeout,
-        )
+        # a channel's videos tab; a playlist is listed as it is
+        listing = channel_url if "/playlist?" in channel_url else f"{channel_url.rstrip('/')}/videos"
+        info = self._run_ytdlp_json(args + [listing], timeout=timeout)
         entries = info.get("entries") or []
         normalized = []
         for entry in entries:

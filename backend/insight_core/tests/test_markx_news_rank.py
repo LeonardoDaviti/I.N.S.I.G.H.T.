@@ -386,7 +386,7 @@ class TheReadersNews(_Api):
                             VALUES (%s, %s, %s, 0, 0, %s, %s, '{"event": "new_method", "effect": 4, "usable": "now"}')""",
                          (rid, run, sig, score, notable))
 
-    def test_the_lane_first_then_each_part_by_its_rank(self):
+    def test_the_last_48_hours_then_the_lane_then_each_part_by_its_rank(self):
         from insight_core.services.news_service import NewsService
         ids = [self.post(title=f"Row {n}") for n in range(4)]   # any uuids
         self.keep(ids[0], sig=0.1, score=0.4)
@@ -395,10 +395,11 @@ class TheReadersNews(_Api):
         items = self.items((ids[0], "recent", 9), (ids[1], "recent", 3), (ids[2], "earlier", 2), (ids[3], "recent", 1))
         got = NewsService.ranked(self.cur, [dict(i, news=dict(i["news"])) for i in items])
         self.assertEqual(got["order"], "personal")
-        self.assertEqual([i["story"]["id"] for i in got["items"]], [ids[2], ids[1], ids[0], ids[3]])
-        self.assertEqual([i["news"]["notable"] for i in got["items"]], [True, False, False, False])
-        self.assertEqual(got["items"][0]["news"]["rank"]["event"], "new_method")
-        self.assertNotIn("rank", got["items"][3]["news"])                           # not ranked yet
+        # the last 48 hours first, then the notable lane (0286: the lane above everything buried today's rows)
+        self.assertEqual([i["story"]["id"] for i in got["items"]], [ids[1], ids[0], ids[3], ids[2]])
+        self.assertEqual([i["news"]["notable"] for i in got["items"]], [False, False, False, True])
+        self.assertEqual(got["items"][3]["news"]["rank"]["event"], "new_method")
+        self.assertNotIn("rank", got["items"][2]["news"])                           # not ranked yet
         old = NewsService.ranked(self.cur, [dict(i, news=dict(i["news"])) for i in items], "coverage")
         self.assertEqual(([i["story"]["id"] for i in old["items"]], old["order"]), (ids, "coverage"))
         self.assertFalse(any(i["news"]["notable"] for i in old["items"]))

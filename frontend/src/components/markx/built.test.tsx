@@ -3,7 +3,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router-dom';
 
-import MarkXPage from '../../pages/MarkXPage';
+import MarkXNews from './MarkXNews';   // 0286: the News list, now under the reader's News
 import MarkXStoryPage from '../../pages/MarkXStoryPage';
 import type { MarkxNews, MarkxPerspectiveLine } from '../../services/markx';
 import type { MarkxBuilt } from '../../services/api';
@@ -37,7 +37,7 @@ const NEWS: MarkxNews = {
 
 describe('how a Mark X story is built (0128)', () => {
   it('the News row: the event type, the original first with how it was found, the leak, the story it came true from', async () => {
-    renderWithProviders(<MarkXPage />, { api: makeFakeApi({ getMarkxNews: vi.fn().mockResolvedValue(NEWS) }) });
+    renderWithProviders(<MarkXNews />, { api: makeFakeApi({ getMarkxNews: vi.fn().mockResolvedValue(NEWS) }) });
     expect(await screen.findByText(/model release ·/)).toBeInTheDocument();
     await userEvent.click(screen.getByText('Acme releases Widget 5'));
     const posts = screen.getByRole('list', { name: 'Posts in this Mark X row' });
@@ -52,7 +52,7 @@ describe('how a Mark X story is built (0128)', () => {
   it('a row with nothing read shows no event type', async () => {
     const row = { ...ROW, built: { ...BUILT, event_type: null, original: null, leaks: [], leaked_before: [] },
       posts: [line('p3', 'Widget 5 tested')] };
-    renderWithProviders(<MarkXPage />, { api: makeFakeApi({ getMarkxNews: vi.fn().mockResolvedValue({ ...NEWS, items: [row] }) }) });
+    renderWithProviders(<MarkXNews />, { api: makeFakeApi({ getMarkxNews: vi.fn().mockResolvedValue({ ...NEWS, items: [row] }) }) });
     expect(await screen.findByText('Acme releases Widget 5')).toBeInTheDocument();
     expect(screen.queryByText(/model release/)).toBeNull();
     expect(screen.queryByText(/Leaked earlier/)).toBeNull();

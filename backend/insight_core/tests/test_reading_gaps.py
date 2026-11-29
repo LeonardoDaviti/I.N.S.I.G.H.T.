@@ -48,10 +48,9 @@ def linker(pid, source, url, text, *, hours=0.0, text_hash=None, kind="telegram"
 
 
 class RepostVoiceRulesTests(unittest.TestCase):
-    def test_a_reposter_is_a_share_voice_and_makes_a_story(self):
-        [story] = group([tweet("t", "badlogic", "oddlogic_games", reposters=["toolsmith_pete"])])
-        self.assertEqual((story.voices, [p.id for p in story.posts]), (2, ["t"]),
-                         "one tweet your two sources pushed is a story of 2 voices")
+    def test_a_reposter_is_no_voice_and_makes_no_story(self):
+        # owner 2026-11-29 (0286): one tweet your two sources pushed is its author's one voice, no story (it was 2)
+        self.assertEqual(group([tweet("t", "badlogic", "oddlogic_games", reposters=["toolsmith_pete"])]), [])
         self.assertEqual(group([tweet("t", "badlogic", "oddlogic_games")]), [], "no reposter: no story")
 
     def test_a_reposter_with_its_own_post_in_the_story_is_one_voice(self):
@@ -62,11 +61,10 @@ class RepostVoiceRulesTests(unittest.TestCase):
         [story] = group([tweet("t", "badlogic", "oddlogic_games", reposters=["toolsmith_pete"]), quote])
         self.assertEqual(story.voices, 2)
 
-    def test_news_counts_a_reposter_as_a_share_each_voice_once(self):
+    def test_news_counts_no_reposter(self):
         t = tweet("t", "badlogic", "oddlogic_games", reposters=["toolsmith_pete", "paperfeed"])
-        self.assertEqual(tally([t], roles([t]), []), (1, 2, 0), "1 report, 2 shares")
-        [found] = news([t], group([t]), [])
-        self.assertEqual((found.reports, found.shares, found.score), (1, 2, 2.0), "a share is 1/2")
+        self.assertEqual(tally([t], roles([t]), []), (1, 0, 0), "1 report; a reposter is no voice (0286)")
+        self.assertEqual(news([t], group([t]), []), [], "one voice: no News row")
 
 
 class OriginTitleTests(unittest.TestCase):
@@ -229,7 +227,7 @@ class ReadingGapsJobTests(unittest.TestCase):
 
     # ---- 3. a repost by one of your sources is its voice ----------------------------------------
 
-    def test_a_tweet_your_other_source_reposted_is_a_story_and_the_reader_names_who(self):
+    def test_a_tweet_your_other_source_reposted_is_one_voice_and_the_row_names_who(self):
         author, by = f"badlogic{self.mark}", f"toolsmith_pete{self.mark}"
         own, toolsmith_pete = self._x(author), self._x(by)
         t = self._tweet(own, author, ID, "how i work with agents in 2026")
@@ -237,12 +235,10 @@ class ReadingGapsJobTests(unittest.TestCase):
         self.assertEqual(t, again)
         self._regroup()
         self.cur.execute("SELECT st.voices FROM story_posts sp JOIN stories st ON st.id = sp.story_id WHERE sp.post_id = %s", (t,))
-        self.assertEqual(self.cur.fetchone(), (2,), "the author and the reposter: 2 voices")
-        story = self._row(t)["story"]
-        self.assertEqual(([s["id"] for s in story["sources"]], story["reposted_by"], story["posts"]),
-                         ([own, toolsmith_pete], [by], []), "covered by 2, and who reposted it")
+        self.assertIsNone(self.cur.fetchone(), "owner 2026-11-29 (0286): the author's one voice, no story (it was 2)")
+        row = self._row(t)
+        self.assertEqual((row["story"], row["reposted_by"]), (None, [by]), "the row says who reposted it")
         self.assertEqual(self.service.regroup(self.cur)["changed"], 0, "a second run changes nothing")
-        self.assertEqual(PostDetailService.story(self.cur, t)["voices"], 2, "the post page shows it")
 
     def test_an_author_reposting_itself_adds_no_voice(self):
         author = f"badlogic{self.mark}"
@@ -267,7 +263,7 @@ class ReadingGapsJobTests(unittest.TestCase):
         self.cur.execute("SELECT 1 FROM story_posts WHERE post_id = %s", (t,))
         self.assertIsNone(self.cur.fetchone(), "toolsmith_pete's own repost is its post's voice, no second one")
 
-    def test_a_repost_of_an_author_you_follow_is_the_authors_report_and_the_reposters_share(self):
+    def test_a_repost_of_an_author_you_follow_is_the_authors_one_voice(self):
         """One row, held by the source that saved it first."""
         author, by = f"badlogic{self.mark}", f"toolsmith_pete{self.mark}"
         toolsmith_pete, own = self._x(by), self._x(author)
@@ -276,8 +272,10 @@ class ReadingGapsJobTests(unittest.TestCase):
         self.cur.execute("SELECT st.voices, ns.reports, ns.shares, ns.score FROM story_posts sp JOIN stories st ON st.id = sp.story_id"
                          " LEFT JOIN news_posts np ON np.post_id = sp.post_id LEFT JOIN news_stories ns ON ns.id = np.news_id"
                          " WHERE sp.post_id = %s", (t,))
-        self.assertEqual(self.cur.fetchone(), (2, 1, 1, 1.5), "oddlogic_games' report, toolsmith_pete's share: 1 + 1/2")
-        self.assertEqual([s["id"] for s in self._row(t)["story"]["sources"]], [toolsmith_pete, own])
+        self.assertIsNone(self.cur.fetchone(), "owner 2026-11-29 (0286): badlogic's one voice, no story (it was "
+                                               "oddlogic_games' report and toolsmith_pete's share)")
+        row = self._row(t)
+        self.assertEqual((row["story"], row["repost"]["author"]), (None, author), "the row: a repost, from its author")
 
     # ---- 1. a thread's replies read as posts ---------------------------------------------------
 

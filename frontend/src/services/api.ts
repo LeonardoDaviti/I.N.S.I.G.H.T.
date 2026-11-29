@@ -131,6 +131,8 @@ export interface FeedItem {
   story?: FeedStory | null;
   news?: NewsScore | null;
   repost?: Repost | null;
+  /** Its author's own tweet that other sources of yours reposted: who (no voice of its story, 0286). */
+  reposted_by?: string[] | null;
   byline?: Byline | null;
   counts?: Counts | null;
   saved_by_you?: boolean;
@@ -147,6 +149,19 @@ export interface NewsScore {
   unread?: number;
   /** v10.42: the reader's interest in it (its things, kind, source): its factor, why, and what can be taught. */
   personal?: NewsPersonal | null;
+  /** 0286 (one News): what Mark X's News page showed of the row, now on the reader's own. */
+  markx?: NewsMarkx | null;
+}
+/** A row's Mark X parts: its stories before and after, how it is built (came true, sources differ), its retold
+ *  posts, the names surging in it, its tag against Mark IX and whether Haiku wrote its headline. */
+export interface NewsMarkx {
+  tag?: string | null;
+  story?: string | null;
+  chain?: import('./markx').MarkxRowChain | null;
+  built?: MarkxBuilt | null;
+  folded?: number;
+  surging?: string[];
+  headline_from?: string | null;
 }
 /** v10.42: what a tap teaches: one thing (an entity), one kind of news, one source. */
 export type InterestDim = 'thing' | 'kind' | 'source';
@@ -231,6 +246,8 @@ export interface FeedPage { success: true; items: FeedItem[]; next_cursor: strin
 /** GET /api/news: whose rows (`mark`), and whether the main News fell back to the older one (`fallback`, `note`). */
 export interface NewsPage extends FeedPage {
   mark?: 'x' | 'ix'; fallback?: boolean; note?: string | null;
+  /** Haiku's sections of Mark X's rows (row ids), for "in sections" (0286). */
+  sections?: import('./markx').MarkxNewsSections | null;
   order?: NewsOrder;
   rows?: number;
   unread_rows?: number;

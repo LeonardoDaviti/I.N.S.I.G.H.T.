@@ -92,12 +92,21 @@ class Config:
     # biggest row. Back on once cards follow the story's main subject and a saga guard is measured (0281 E).
     overlap_min: int = 0
     overlap_share: float = 0.3
+    # two stories with one event key (their main specific subject and their kind of happening, begun at most
+    # event_types.KEY_WINDOW_DAYS apart) are a merge question (News 2.0, 0286); only the judge's same_event merges
+    # them. The 2026-11-27 copy: 35 pairs in 10 days, about half one happening (Inkling 2 Mini's launch in rows of 31
+    # and 7 posts; three Qwen3.8-27B LoRA rows), the rest kept apart by the judge's answer.
+    event_key_merges: bool = True
+    # one specific subject of any kind, within the connect window: a connect question (the related layer, 0286).
+    # OFF in v10.57: with it on, test_markx_units' "the same without any unit or attach row" fails 4 of 6 runs (its
+    # connect questions differ with the round-up rows); on again once that is found.
+    related_keys: bool = False
 
     @staticmethod
     def prototype() -> "Config":
         return Config(two_event_guard=False, late_rule=False, check_threads=False, confirm=False, reason_rule=False,
                       link_keeps=False, confirm_check=False, document_merges=False, roundup_first=False,
-                      reask_unquoted=False, overlap_min=0)
+                      reask_unquoted=False, overlap_min=0, event_key_merges=False, related_keys=False)
 
     def as_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -311,11 +320,14 @@ def plan_pass1(posts: Dict[str, Post], stories: Dict[str, Sequence[Member]], kin
 def plan_pass2(posts: Dict[str, Post], first_pass: Outcome,
                centroid_cos: Callable[[Sequence[str], Sequence[str]], Optional[float]],
                config: Config = Config(), within: Optional[Callable[[Any, Any], bool]] = None,
-               documents: Optional[Callable[[Sequence[str], Sequence[str]], bool]] = None) -> List[Question]:
+               documents: Optional[Callable[[Sequence[str], Sequence[str]], bool]] = None,
+               keyed: Iterable[Tuple[str, str]] = ()) -> List[Question]:
     """The second pass: every story the first pass made from lone posts against every other 2+ voice story, centroid
     >= story_lo, first posts at most story_days apart. `centroid_cos(posts_a, posts_b)`: their mean vectors' cosine
     (None when either has none). `within(at_a, at_b)`: the days rule. `documents(posts_a, posts_b)`: whether two of
-    their posts link one document page within `document_days`; such a pair is asked whatever its centroid and days."""
+    their posts link one document page within `document_days`; such a pair is asked whatever its centroid and days.
+    `keyed`: the first pass's story pairs with one event key (event_types.key_pairs), asked too, any two stories
+    (0286: two Mark IX-made stories of one launch never met here: Inkling 2 Mini's, 31 and 7 posts)."""
     pol = config.same_story()
     within = within or pol.story_within
     st: Dict[str, Tuple[List[str], Any, bool]] = {}
@@ -338,6 +350,13 @@ def plan_pass2(posts: Dict[str, Post], first_pass: Outcome,
             x0, y0 = sorted([x, y], key=lambda s: st[s][1])
             out.append(Question(f"merge2:{x0}:{y0}", "merge", story=x0, other=y0, cos=None if c is None else round(c, 3),
                                 side=tuple(st[x0][0][:3]), side_b=tuple(st[y0][0][:3]), second=True))
+    for x, y in keyed:
+        if x not in st or y not in st or tuple(sorted([x, y])) in seen:
+            continue
+        seen.add(tuple(sorted([x, y])))
+        x0, y0 = sorted([x, y], key=lambda s: (st[s][1], s))
+        out.append(Question(f"merge2:{x0}:{y0}", "merge", story=x0, other=y0, cos=None,
+                            side=tuple(st[x0][0][:3]), side_b=tuple(st[y0][0][:3]), second=True))
     return out
 
 
@@ -1131,6 +1150,11 @@ def think(cur: Any, world: World, config: Config, ask: Ask, now: datetime) -> Tu
     if docs is not None:
         found = {tuple(sorted(xy)) for xy in ((x, y) for x, y, _ in story_pairs)}
         story_pairs += [(x, y, None) for x, y in docs.pairs(multi) if (x, y) not in found]
+    if config.event_key_merges:
+        from insight_core.markx import event_types
+        found = {tuple(sorted(xy)) for xy in ((x, y) for x, y, _ in story_pairs)}
+        first = {k: min(world.posts[p].at for p in ps) for k, ps in multi.items() if ps}
+        story_pairs += [(x, y, None) for x, y in event_types.key_pairs(cur, multi, first) if (x, y) not in found]
     q1 = plan_pass1(world.posts, world.stories, world.kinds(), world.candidates, story_pairs, config,
                     in_window=lambda a: world.posts[a].at >= world.since, copies=world.copies())
     got1 = _ask_all(q, q1, world)
@@ -1145,7 +1169,13 @@ def think(cur: Any, world: World, config: Config, ask: Ask, now: datetime) -> Tu
     def centroid_cos(pa: Sequence[str], pb: Sequence[str]) -> Optional[float]:
         x, y = by_posts.get(tuple(pa)), by_posts.get(tuple(pb))
         return cos2.get((min(x, y), max(x, y))) if x and y else None
-    q2 = plan_pass2(world.posts, p1, centroid_cos, config, documents=docs.shared if docs is not None else None)
+    keyed: List[Tuple[str, str]] = []
+    if config.event_key_merges:
+        from insight_core.markx import event_types
+        firsts = {k: min(world.posts[p].at for p in ps) for k, ps in groups.items() if ps}
+        keyed = event_types.key_pairs(cur, groups, firsts)
+    q2 = plan_pass2(world.posts, p1, centroid_cos, config, documents=docs.shared if docs is not None else None,
+                    keyed=keyed)
     got2 = _ask_all(q, q2, world, p1)
     ans2 = [(x, got2[n]) for n, x in enumerate(q2) if got2[n] is not None]
     out = decide(world.posts, world.stories, ans1 + ans2, config, world.events())
@@ -1381,15 +1411,24 @@ def connections(cur: Any, out: Outcome, ids: Dict[str, str], world: World, ask: 
     groups = {k: sorted((p for p in out.about[k] if p in world.posts), key=lambda p: _at_key(world.posts, p))
               for k in news_keys}
     found = pairing.story_pairs(cur, config.connected(), groups, world.posts)
+    if config.related_keys:   # the related layer (0286): one specific subject, any kind, a connect question
+        from insight_core.markx import event_types
+        firsts = {k: world.posts[ps[0]].at for k, ps in groups.items() if ps}
+        window = config.connected().story_window
+        for x, y in event_types.key_pairs(cur, groups, firsts, days=window.days if window else 30, same_kind=False):
+            found.setdefault((min(x, y), max(x, y)), 0.0)
     groups = {k: ps for k, ps in groups.items() if ps and voices(world.posts, ps) >= config.connect_voices}
     first = {k: world.posts[ps[0]].at for k, ps in groups.items()}
     pairs = []
     for (x, y), cos in found.items():
-        if ids.get(x) == ids.get(y):
+        if ids.get(x) == ids.get(y) or x not in first or y not in first:
             continue
         x0, y0 = sorted([x, y], key=lambda k: (first[k], k))
         pairs.append((x0, y0, cos))
-    pairs.sort(key=lambda t: (-first[t[1]].timestamp(), -first[t[0]].timestamp(), -t[2], t[0], t[1]))
+    # ties end in the stories' first posts, never their keys: a run's new story ids are random, and with the cap on
+    # new connect tasks a tie broken by them asked other pairs each run (0286: the related key's pairs tie at 0.0)
+    pairs.sort(key=lambda t: (-first[t[1]].timestamp(), -first[t[0]].timestamp(), -t[2], groups[t[0]][0], groups[t[1]][0],
+                              t[0], t[1]))
     # pairs whose first posts' vectors are far apart are settled as unconnected (read, never asked)
     far, shadow = set(), set()
     if (config.connect_settle_below is not None or config.connect_shadow_below is not None) and pairs:

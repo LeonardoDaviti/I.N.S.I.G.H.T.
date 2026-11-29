@@ -24,6 +24,7 @@ import { useSeen } from '../../hooks/useSeen';
 
 // "Also on <channel>": its own chunk, loaded the first time a row has one (the reader's JS budget).
 const AlsoOn = lazy(() => import('./AlsoOn'));
+const NewsExtras = lazy(() => import('../markx/NewsExtras'));
 const ForYou = lazy(() => import('./ForYou'));   // v10.42: a News row's why-for-you and its teaching
 
 function lengthLabel(item: FeedItemData): string | null {
@@ -389,6 +390,7 @@ function FeedItem({
             ))}
           </ul>
         ) : null}
+        {item.news?.markx ? <Suspense fallback={null}><NewsExtras markx={item.news.markx} /></Suspense> : null}
         {item.also_on?.length ? <Suspense fallback={null}><AlsoOn lines={item.also_on} now={now} /></Suspense> : null}
         {item.news?.personal && item.story ? (
           <Suspense fallback={null}><ForYou personal={item.news.personal} row={item.story.id} post={item.id} /></Suspense>

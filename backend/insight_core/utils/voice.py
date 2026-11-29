@@ -5,8 +5,9 @@ rule is a policy and every caller says which one it counts by:
   - `Policy.MARKX`: a post's voice is its source, or, for a repost of an account another source of yours follows,
     that source (`counted_source`). Posts of one voice are one; nothing else merges them.
   - `Policy.STORIES_IX`: its publication for a website, its poster on Reddit, else its source; a confirmed voice's
-    channels are one voice. Copies of one text are one voice, and the sources that reposted a tweet, or wrote the
-    tweet another source holds, are voices besides the post's own.
+    channels are one voice. Copies of one text are one voice. A tweet another of your sources wrote counts as its
+    author's source, whoever holds it; a source that only reposted it is no voice (owner 2026-11-29, 0286: "covered
+    by 2" for Sholto Douglas's tweet that Elon Musk reposted; Mark X counted it once, as it always has).
   - `Policy.NEWS_IX`: STORIES_IX with every owner's channels one voice, not only the confirmed ones.
 A saved post is no voice under any policy. Entry points: `voice_of`, `count`, `others_of`, `groups`.
 
@@ -197,6 +198,8 @@ def voice_of(post: Any, policy: Policy) -> str:
     StoryPost (.kind, .source_id, .own_site, .author, .owner)."""
     if policy is Policy.MARKX:
         return getattr(post, "counts_as", None) or post.source_id
+    if getattr(post, "author_source", None):   # another source's tweet: its author's voice (`others_of`'s first)
+        return others_of(post, policy)[0]
     own = key(post.kind, post.source_id, post.own_site, post.author)
     if policy is Policy.NEWS_IX:
         return post.owner or own
@@ -204,8 +207,9 @@ def voice_of(post: Any, policy: Policy) -> str:
 
 
 def others_of(post: Any, policy: Policy) -> List[str]:
-    """Mark IX: the voices of a StoryPost's other sources (its tweet's author's source, the sources that reposted it),
-    in other_sources' order; under NEWS_IX each as its owner's, under STORIES_IX a confirmed voice's still."""
+    """Mark IX: the keys of a StoryPost's other sources (its tweet's author's source, the sources that reposted it),
+    in other_sources' order; under NEWS_IX each as its owner's, under STORIES_IX a confirmed voice's still. Only the
+    author's counts (`voice_of`); a reposter is named, never counted."""
     owners = post.other_owners
     by_owner = policy is Policy.NEWS_IX
     return [(owners[k] if k < len(owners) and owners[k] and (by_owner or is_confirmed(owners[k])) else None)
@@ -217,9 +221,7 @@ def count(posts: Iterable[Any], policy: Policy) -> int:
     if policy is Policy.MARKX:
         return len({voice_of(p, policy) for p in posts if is_voice(p.kind)})
     posts = [p for p in posts if is_voice(p.kind)]
-    return len(groups([*((p.id, p.text_key, voice_of(p, policy)) for p in posts),
-                       *((f"{p.id}>{s}", None, v) for p in posts
-                         for s, v in zip(p.other_sources, others_of(p, policy)))]))
+    return len(groups([(p.id, p.text_key, voice_of(p, policy)) for p in posts]))
 
 
 def groups(items: Iterable[Tuple[Any, Optional[str], str]]) -> List[List[Any]]:

@@ -596,8 +596,9 @@ class NewsJobTests(unittest.TestCase):
         facts = SourceFacts(self.cur)
         self.assertEqual((facts.name[empty], facts.name[missing]), (address[empty], address[missing]))
 
-    def test_news_names_every_voice_it_counts(self):
-        """A repost of another account's tweet is 2 voices, so News names both (0069)."""
+    def test_one_tweet_a_source_reposted_is_one_voice_and_no_news(self):
+        """Owner 2026-11-29 (0286): a repost of another account's tweet is that author's one voice (it was 2, 0069), so
+        it is no News row on its own."""
         accounts = {}
         for name in ("toolsmith_pete", "oddlogic_games"):
             accounts[name] = self._source(name)
@@ -609,9 +610,8 @@ class NewsJobTests(unittest.TestCase):
         self.cur.execute("UPDATE posts SET author = %s, reposted_by = %s WHERE id = %s",
                          (f"oddlogic_games{self.mark}", [f"toolsmith_pete{self.mark}"], post))
         self._job()
-        [item] = [i for i in self.news.news_on(self.cur, "all")["items"] if i["id"] == post]
-        self.assertEqual(item["story"]["voices"], 2)
-        self.assertEqual([s["name"] for s in item["story"]["sources"]], ["toolsmith_pete", "oddlogic_games"])
+        self.assertEqual([i for i in self.news.news_on(self.cur, "all")["items"] if i["id"] == post], [],
+                         "one voice: no News row (the names: test_stories' test_a_reposted_tweet_is_its_authors_voice_only)")
 
     def test_news_shows_30_days(self):
         """News reads 30 days; "recent" is still the last 48 hours (0077)."""
@@ -699,6 +699,25 @@ class NewsJobTests(unittest.TestCase):
         self.assertGreater(self.cur.fetchone()[0], 0, "the stories list the digest as a roundup")
         [item] = [i for i in self.news.news_on(self.cur, "all")["items"] if i["story"]["id"] == digest]
         self.assertEqual(item["id"], report)
+
+    def test_a_page_you_saved_is_named_by_whose_page_it_is(self):
+        """0286: rows read "Saved" (your saved pages' source) over Edwin Arbus's statement. The saved page still leads
+        (often the original), named by its publication, or its account for a tweet, and saved by you."""
+        saved = insert_source(self.cur, f"Saved {self.mark}", platform="saved", in_main_digest=True)
+        a, b = self._source("Alpha"), self._source("Beta")
+        rows = {}
+        for n, page in enumerate((f"https://lab-{self.mark}.test/2026/11/a-statement",
+                                  f"https://x.com/someone{self.mark[:4]}/status/2126507795642187155")):
+            mine = self._post(saved, site="lab", hours_ago=10 - n, title=f"A statement {n}, saved", url=page)
+            self._post(a, site=f"alpha{n}", hours_ago=9 - n, title=f"The lab explains statement {n}", html=self._link(page))
+            self._post(b, site=f"beta{n}", hours_ago=8 - n, title=f"Statement {n}, read closely", html=self._link(page))
+            rows[mine] = page
+        self._job()
+        items = {i["id"]: i for i in self.news.news_on(self.cur, "all")["items"]}
+        first, second = list(rows)
+        self.assertEqual((items[first]["source_display_name"], items[first]["saved_by_you"]),
+                         (f"lab-{self.mark}.test", True), "it leads, by its publication")
+        self.assertEqual(items[second]["source_display_name"], f"@someone{self.mark[:4]}", "a tweet: its account")
 
     def test_a_row_without_an_origin_leads_with_the_share_of_its_page_and_names_followed_sources_first(self):
         """A row whose story starts at an outside page is led by the first post sharing that page, not a later report
@@ -1037,6 +1056,36 @@ class NewsRouteTests(unittest.TestCase):
         status, _, body = self.call(self.app, "POST", "/api/classics/hide", json_body={"url": self.url})
         self.assertEqual((status, body["url"]), (200, self.url))
 
+
+
+class OneNewsTests(unittest.TestCase):
+    """0286: the reader's News shows what Mark X's News page showed of a row, from the view the jobs keep."""
+
+    def test_a_rows_markx_parts_from_the_kept_view_parsed_once(self):
+        import json
+        from unittest import mock
+        from insight_core.markx import news as mx_news
+        from insight_core.services import news_service
+        view = {"items": [{"id": "r1", "tag": "NEW", "story": "s1", "posts": [], "removed": [],
+                           "chain": {"before": [], "after": [], "before_more": 0, "after_more": 0},
+                           "built": {"came_true": [], "disputes": []}, "folded": 2,
+                           "surging": [{"name": "Cloud One", "id": "e1"}], "headline": {"text": "H", "from": "haiku"}}],
+                "sections": {"at": "2026-11-29T00:00:00Z", "pending": False, "new": [], "groups": [{"title": "S", "rows": ["r1"]}]}}
+        kept = json.dumps(view).encode()
+        parsed = []
+        real = mx_news.reader_view
+        with mock.patch.object(mx_news, "kept_page", lambda cur, only_differences: kept), \
+                mock.patch.object(mx_news, "reader_view", lambda v: parsed.append(1) or real(v)):
+            news_service._EXTRAS.update(key=None)
+            rows, sections = news_service.markx_extras(None)
+            news_service.markx_extras(None)
+        self.assertEqual(rows["r1"], {"tag": "NEW", "story": "s1", "chain": view["items"][0]["chain"],
+                                      "built": {"came_true": [], "disputes": []}, "folded": 2,
+                                      "surging": ["Cloud One"], "headline_from": "haiku"})
+        self.assertEqual(sections["groups"], [{"title": "S", "rows": ["r1"]}])
+        self.assertEqual(len(parsed), 1, "parsed once per kept view")
+        with mock.patch.object(mx_news, "kept_page", lambda cur, only_differences: None):
+            self.assertEqual(news_service.markx_extras(None), ({}, None), "none kept: nothing")
 
 if __name__ == "__main__":
     unittest.main()

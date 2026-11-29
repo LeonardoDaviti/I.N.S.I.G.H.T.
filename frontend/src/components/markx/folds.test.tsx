@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import MarkXPage from '../../pages/MarkXPage';
+import MarkXNews from './MarkXNews';   // 0286: the News list, now under the reader's News
 import type { MarkxFold, MarkxLine, MarkxNews } from '../../services/markx';
 import { makeFakeApi } from '../../test/fakeApi';
 import { renderWithProviders } from '../../test/render';
@@ -37,7 +37,7 @@ const NEWS: MarkxNews = {
 
 describe('duplicates folded (0127)', () => {
   it('shows the head, folds the retellings under one line, and counts them', async () => {
-    renderWithProviders(<MarkXPage />, { api: makeFakeApi({ getMarkxNews: vi.fn().mockResolvedValue(NEWS) }) });
+    renderWithProviders(<MarkXNews />, { api: makeFakeApi({ getMarkxNews: vi.fn().mockResolvedValue(NEWS) }) });
     expect(await screen.findByText(/Duplicates folded: experimental; on unseen lab stories F1 0.70/)).toBeInTheDocument();
     expect(screen.getByText(/your labels: 1 of 2 folds right · 1 missed/)).toBeInTheDocument();
     expect(screen.getByText(/· 2 retold/)).toBeInTheDocument();
@@ -62,7 +62,7 @@ describe('duplicates folded (0127)', () => {
       .mockResolvedValueOnce({ story: 's1', post: 'p2', state: 'shown', answer: 'not_same' })
       .mockResolvedValueOnce({ story: 's1', post: 'p2', state: 'folded', answer: null });
     const getMarkxNews = vi.fn().mockResolvedValue(NEWS);
-    renderWithProviders(<MarkXPage />, { api: makeFakeApi({ getMarkxNews, answerMarkxFold }) });
+    renderWithProviders(<MarkXNews />, { api: makeFakeApi({ getMarkxNews, answerMarkxFold }) });
     await userEvent.click(await screen.findByText('Acme releases Widget 4.1'));
     await userEvent.click(screen.getByText('↳ 2 more retell it'));
     const retold = screen.getByRole('list', { name: 'Retold' });

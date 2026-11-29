@@ -27,7 +27,7 @@ from insight_core.utils.env import env_int
 from insight_core.utils.json_safe import iso
 from insight_core.utils.media import feed_thumb
 from insight_core.utils import voice
-from insight_core.utils.byline import of_row as byline_of, repost_of, tweet_account
+from insight_core.utils.byline import of_row as byline_of, repost_of, reposted_by_others, tweet_account
 from insight_core.utils.post_links import source_kind
 from insight_core.utils.story_rules import named_voices, text_key
 from insight_core.db.repo_post_parts import shown_title
@@ -266,7 +266,8 @@ def story_voices(posts: Sequence[Dict[str, Any]], followed: Callable[[], Dict[st
         if p["reposted_by"] or (kind == "x" and p["author"]):
             accounts = followed()
             author = accounts.get(tweet_account(p["author"])) if kind == "x" and p["author"] else None
-            others = [author] if author and author["id"] != p["source_id"] else []
+            # the tweet's author's source: the post's voice (story_rules.named_voices, 0286)
+            others = [{**author, "author": True}] if author and author["id"] != p["source_id"] else []
             by = {s["id"]: s for s in (accounts.get(tweet_account(a)) for a in p["reposted_by"] or ()) if s}
             others += [by[i] for i in sorted(set(by) - {p["source_id"], author and author["id"]})]
         own = p["voice"] or voice.source_key(p["source_id"])
@@ -350,6 +351,7 @@ def _item(row: Sequence[Any]) -> Dict[str, Any]:
         # a watched page's last meaningful change: {at, words, words_added, ...}
         "update": row[17],
         "repost": repost_of(platform, row[20], row[18], row[19]),
+        "reposted_by": reposted_by_others(platform, row[20], row[18], row[19]) or None,
         "saved_by_you": bool(row[23]),
         "byline": byline_of(row[5], platform, row[20], row[18], row[24], row[25]),
     }

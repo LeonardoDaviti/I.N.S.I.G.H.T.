@@ -132,7 +132,7 @@ describe('News (issue 0051)', () => {
     expect(await screen.findByRole('link', { name: 'The Mark X row' })).toBeInTheDocument();
   });
 
-  it('ranked News shows the Notable lane first and the order by coverage one click away (issue 0208)', async () => {
+  it('ranked News shows the last 48 hours, then the Notable lane (0286), and the order by coverage one click away (issue 0208)', async () => {
     const user = userEvent.setup();
     const rank = { significance: 0.95, coverage: 0.3, fit: 0, score: 0.66, event: 'new_method', effect: 4, usable: 'now' };
     const getNews = vi.fn().mockImplementation(({ order }: { order?: string }) => Promise.resolve(order === 'coverage'
@@ -143,7 +143,7 @@ describe('News (issue 0051)', () => {
     render(base({ getNews }), '/?view=news');
     const feed = await screen.findByRole('feed', { name: 'News' });
     expect(within(feed).getAllByRole('article').map((row) => within(row).getByRole('heading').textContent))
-      .toEqual(['The quiet method', 'The loud launch']);
+      .toEqual(['The loud launch', 'The quiet method']);   // today's row above the week's lane
     expect(screen.getByText('Notable for you')).toBeInTheDocument();
     expect(screen.getByText(/New method · usable now · 2 sources/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'By coverage' }));
@@ -158,6 +158,29 @@ describe('News (issue 0051)', () => {
     vi.spyOn(interestsApi, 'list').mockResolvedValue({ taught: [] });
     await user.click(screen.getByRole('button', { name: 'Your interests' }));
     expect(await screen.findByRole('region', { name: 'Your interests' })).toBeInTheDocument();
+  });
+
+  it("one News (0286): Mark X's parts under its rows, Haiku's sections a click away, and Mark X's own view in place", async () => {
+    const user = userEvent.setup();
+    const sections = { at: new Date().toISOString(), pending: false, new: [], groups: [{ title: 'Models', rows: [ID(2)] }, { title: 'Security', rows: [ID(1)] }] };
+    const getNews = vi.fn().mockResolvedValue({ ...feedPage([
+      story(ID(1), 'Hackers breach a cloud', { markx: { folded: 2, surging: ['Cloud One'], tag: 'NEW' } }, ['A', 'B']),
+      story(ID(2), 'A lab releases a model', { markx: { tag: 'SAME' } }, ['A', 'B'])]), mark: 'x', order: 'personal', sections });
+    const getMarkxNews = vi.fn().mockResolvedValue({ run: null, counts: {}, items: [], gone: [] });
+    render(base({ getNews, getMarkxNews }), '/?view=news');
+    const feed = await screen.findByRole('feed', { name: 'News' });
+    expect(await within(feed).findByText('2 retold · surging: Cloud One')).toBeInTheDocument();
+    const titles = () => within(screen.getByRole('feed', { name: 'News' })).getAllByRole('article')
+      .map((row) => within(row).getByRole('heading').textContent);
+    expect(titles()).toEqual(['Hackers breach a cloud', 'A lab releases a model']);
+    await user.click(screen.getByRole('button', { name: 'In sections' }));
+    expect(titles()).toEqual(['A lab releases a model', 'Hackers breach a cloud']);   // Models, then Security
+    expect(screen.getByText('Models')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'How Mark X built it' }));
+    expect(await screen.findByText('No Mark X News yet')).toBeInTheDocument();
+    expect(getMarkxNews).toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Back to News' }));
+    expect(await screen.findByRole('feed', { name: 'News' })).toBeInTheDocument();
   });
 
   it("a row shows its expert breakdowns as Analysis, each with its author, when the API sends them (issue 0208)", async () => {

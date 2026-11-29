@@ -6,6 +6,7 @@ import { Route, Routes } from 'react-router-dom';
 import { ThemeProvider } from '../ThemeProvider';
 import AppShell from '../layout/AppShell';
 import MarkXPage from '../../pages/MarkXPage';
+import MarkXNews from './MarkXNews';   // 0286: the News list, now under the reader's News
 import MarkXPanel from './MarkXPanel';
 import { ApiError } from '../../lib/apiError';
 import type { Api } from '../../services/api';
@@ -47,7 +48,7 @@ const NEWS: MarkxNews = {
 describe('Mark X page (issue 0086 E)', () => {
   it('shows the rows with their tags, and why each post is there once opened', async () => {
     const getMarkxNews = vi.fn().mockResolvedValue(NEWS);
-    renderWithProviders(<MarkXPage />, { api: makeFakeApi({ getMarkxNews }) });
+    renderWithProviders(<MarkXNews />, { api: makeFakeApi({ getMarkxNews }) });
     expect(await screen.findByText('Acme releases Widget 4.1')).toBeInTheDocument();
     expect(getMarkxNews).toHaveBeenCalledWith(false);                      // only the differences by default
     expect(screen.getByText(/Mark X 5 rows · Mark IX 4 · 1 new, 1 changed, 3 same/)).toBeInTheDocument();
@@ -61,9 +62,15 @@ describe('Mark X page (issue 0086 E)', () => {
   });
 
   it('says so when no decision has run', async () => {
-    renderWithProviders(<MarkXPage />, { api: makeFakeApi({
+    renderWithProviders(<MarkXNews />, { api: makeFakeApi({
       getMarkxNews: vi.fn().mockResolvedValue({ run: null, counts: {}, items: [], gone: [] }) }) });
     expect(await screen.findByText('No Mark X News yet')).toBeInTheDocument();
+  });
+
+  it("its News tab sends you to the reader's News, and keeps back-in-the-news and the roundups (0286)", async () => {
+    renderWithProviders(<MarkXPage />, { api: makeFakeApi({}) });
+    expect(screen.getByRole('link', { name: 'News' })).toHaveAttribute('href', '/?view=news');
+    expect(screen.queryByText('No Mark X News yet')).toBeNull();
   });
 });
 

@@ -18,6 +18,7 @@ import FeedItem from './FeedItem';
 import { SeenSurfaceContext } from '../../hooks/useSeen';
 import { feedItemDomId } from '../../lib/feedItem';
 import { newsReadState } from '../../lib/story';
+import { batchYears, lateBatches, type LateBatch } from '../../lib/lateBatches';
 import { recallSelection, rememberSelection } from '../../lib/readerSelection';
 import FeedGroup from './FeedGroup';
 import { useAnnounce } from './LiveRegion';
@@ -81,6 +82,22 @@ export interface PostListProps extends Omit<FeedListProps, 'fixture'> {
   };
 }
 
+/** One line for an archive read's old finds of one source (0286): "Found 20 older posts from Stripe Newsroom ·
+ *  2023 · Show"; Show makes them rows again. */
+function LateBatchLine({ batch, onOpen }: { batch: LateBatch; onOpen: (key: string) => void }) {
+  const years = batchYears(batch);
+  return (
+    <div data-late-batch={batch.key} className="flex flex-wrap items-baseline gap-x-2 px-1 py-2 text-[0.8125rem] text-fg-2">
+      <span>
+        Found {plural(batch.ids.length, 'older post')}{batch.source ? ` from ${batch.source}` : ''}{years ? ` · published ${years}` : ''}
+      </span>
+      <button type="button" className={`underline underline-offset-2 hover:text-fg-1 ${FOCUS_RING}`} onClick={() => onOpen(batch.key)}>
+        Show
+      </button>
+    </div>
+  );
+}
+
 /** The reader list: FeedList loads the feed; the search page hands its results to PostList. */
 function FeedList({ fixture = null, ...props }: FeedListProps) {
   const feed = useFeed({ scope: props.scope, filter: props.filter, view: props.view, fixture, allSources: props.allSources });
@@ -110,7 +127,27 @@ function PostListBody({
   if (help && !helpUsed) setHelpUsed(true);
   if (confirm && !confirmUsed) setConfirmUsed(true);
 
-  const { items, groups, entries } = feed;
+  const { items: allItems, groups, entries } = feed;
+  // 0286: an archive read's old finds of one source fold into one line in the stream (20 Stripe Newsroom posts of
+  // 2023 sat at the top of the newest); opened, they are rows again. Search, News, Later and History never fold.
+  const foldLate = !search && !ranked && view === 'stream' && filter !== 'later' && filter !== 'history';
+  const batches = useMemo(() => (foldLate ? lateBatches(allItems) : []), [foldLate, allItems]);
+  const [openBatches, setOpenBatches] = useState<ReadonlySet<string>>(() => new Set());
+  const { items, batchBefore, batchesAtEnd } = useMemo(() => {
+    const folded = batches.filter((b) => !openBatches.has(b.key));
+    const hidden = new Set(folded.flatMap((b) => b.ids));
+    const shown = allItems.filter((item) => !hidden.has(item.id));
+    const before = new Map<string, LateBatch[]>();
+    const atEnd: LateBatch[] = [];
+    for (const b of folded) {
+      const last = allItems.findIndex((item) => item.id === b.ids[b.ids.length - 1]);
+      const next = allItems.slice(last + 1).find((item) => !hidden.has(item.id));
+      if (next) before.set(next.id, [...(before.get(next.id) ?? []), b]);
+      else atEnd.push(b);
+    }
+    return { items: shown, batchBefore: before, batchesAtEnd: atEnd };
+  }, [allItems, batches, openBatches]);
+  const openBatch = useCallback((key: string) => setOpenBatches((was) => new Set([...was, key])), []);
   // a read or star patch replaces `items` but not its ids: key the ids on their joined value so the selection
   // reducer is not re-synced on every toggle
   const idsKey = useMemo(() => items.map((item) => item.id).join('\n'), [items]);
@@ -404,6 +441,7 @@ function PostListBody({
           <div role="feed" aria-label={search ? 'Search results' : ranked?.name ?? 'Posts'} aria-busy={isFetchingNextPage} className={"flex flex-col gap-2"}>
             {items.map((item, index) => (
               <Fragment key={item.id}>
+                {(batchBefore.get(item.id) ?? []).map((b) => <LateBatchLine key={b.key} batch={b} onOpen={openBatch} />)}
                 {days[index].first ? (
                   <div aria-hidden="true" data-day-header className={`px-1 pb-0.5 text-[0.8125rem] font-semibold tracking-[-0.006em] text-fg-2 ${index === 0 ? '' : 'pt-5'}`}>
                     {days[index].label}
@@ -426,6 +464,7 @@ function PostListBody({
                 />
               </Fragment>
             ))}
+            {batchesAtEnd.map((b) => <LateBatchLine key={b.key} batch={b} onOpen={openBatch} />)}
           </div>
         )}
         <div ref={sentinel} aria-hidden="true" className="h-px" />

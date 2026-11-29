@@ -228,6 +228,17 @@ def repost_of(platform: Optional[str], handle: Optional[str], author: Optional[s
     return {"by": [a for a in reposted_by or () if a.lower() != own], "author": author}
 
 
+def reposted_by_others(platform: Optional[str], handle: Optional[str], author: Optional[str],
+                       reposted_by: Optional[Sequence[str]]) -> List[str]:
+    """The other accounts of yours that reposted a row its own source did not repost (its author's own tweet): said on
+    the row ("↻ reposted by @…"), since they are no voice of its story (0286). [] for a row its source reposted (its
+    `repost_of` says who else did)."""
+    if not reposted_by or repost_of(platform, handle, author, reposted_by) is not None:
+        return []
+    own = own_account(platform, handle).lower()
+    return [a for a in reposted_by if a.lower() != own]
+
+
 def is_retweet(title: Optional[str]) -> bool:
     """Nitter's "RT by @" title."""
     return (title or "").startswith("RT by @")

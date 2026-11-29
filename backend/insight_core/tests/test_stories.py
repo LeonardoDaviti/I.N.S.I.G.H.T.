@@ -255,7 +255,9 @@ class NamedVoicesTests(unittest.TestCase):
     def _named(self, posts, others=None):
         others = others or {}
         shaped = [{"source_id": p.source_id, "name": self.NAMES[p.source_id], "kind": p.kind, "voice": p.voice,
-                   "text_key": p.text_key, "others": [{"id": s, "name": self.NAMES[s]} for s in others.get(p.id, ())]}
+                   "text_key": p.text_key, "others": [{"id": s, "name": self.NAMES[s],
+                                                       **({"author": True} if s == p.author_source else {})}
+                                                      for s in others.get(p.id, ())]}
                   for p in posts]
         return named_voices(shaped)
 
@@ -287,15 +289,18 @@ class NamedVoicesTests(unittest.TestCase):
         self.assertEqual([(v["name"], [w["id"] for w in v["with"]]) for v in story_voices([*forward, other], dict)],
                          [("Channel A", ["tg2"]), ("Blog Three", [])])
 
-    def test_a_followed_author_of_a_reposted_tweet_is_a_voice(self):
+    def test_a_reposted_tweet_is_its_authors_voice_only(self):
+        """Owner 2026-11-29 (0286): a tweet another source of yours wrote is that author's voice, whoever holds it; the
+        source that reposted it goes with it, never a voice of its own (it was two voices, 0069)."""
         repost = post("a", "x2", kind="x", author="accounta", reposted=True, author_source="x1")
         named = self._named([repost], {"a": ["x1"]})
-        self.assertEqual([v["name"] for v in named], ["Account B", "Account A"])
+        self.assertEqual([(v["name"], [w["name"] for w in v["with"]]) for v in named], [("Account A", ["Account B"])])
         self.assertEqual(len(named), voice.count([repost], voice.Policy.STORIES_IX))
-        # The author's own tweet in the story too: one voice, its tweet's source.
+        self.assertEqual(voice.count([repost], voice.Policy.STORIES_IX), 1)
+        # The author's own tweet in the story too: still one voice, its author's, the reposter with it.
         own = post("b", "x1", kind="x", author="accounta", hours=-1)
         named = self._named([own, repost], {"a": ["x1"]})
-        self.assertEqual([(v["name"], v["with"]) for v in named], [("Account A", []), ("Account B", [])])
+        self.assertEqual([(v["name"], [w["name"] for w in v["with"]]) for v in named], [("Account A", ["Account B"])])
         self.assertEqual(len(named), voice.count([own, repost], voice.Policy.STORIES_IX))
 
 

@@ -45,6 +45,50 @@ PARTS = ("recent", "earlier")    # "Last 48 hours", the rest (the reader splits 
 WORDS = re.compile(r"\w+")
 
 
+
+
+_EXTRAS: Dict[str, Any] = {"key": None, "value": ({}, None)}   # the kept Mark X view's extras, parsed once per view
+
+
+def markx_extras(cur: Any) -> Tuple[Dict[str, Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """What Mark X's News page shows of a row, for the reader's News (0286: one News): {row id: {tag, story, chain,
+    built, folded, surging, headline_from}} and Haiku's sections, from the "all" view the jobs process keeps
+    (markx/news.kept_page: never built in a request), parsed once per kept view. ({}, None) when none is kept."""
+    import hashlib
+    import json
+    from insight_core.markx import news as mx_news
+    kept = mx_news.kept_page(cur, only_differences=False)
+    if not kept:
+        return {}, None
+    key = hashlib.sha1(kept).hexdigest()
+    if _EXTRAS["key"] != key:
+        view = mx_news.reader_view(json.loads(kept))
+        rows = {}
+        for r in view.get("items") or []:
+            rows[str(r.get("id"))] = {
+                "tag": r.get("tag"), "story": r.get("story"), "chain": r.get("chain"), "built": r.get("built"),
+                "folded": r.get("folded") or 0,
+                "surging": [s["name"] for s in r.get("surging") or [] if isinstance(s, dict) and s.get("name")],
+                "headline_from": (r.get("headline") or {}).get("from")}
+        _EXTRAS.update(key=key, value=(rows, view.get("sections")))
+    return _EXTRAS["value"]
+
+def saved_page_named(row: Dict[str, Any]) -> None:
+    """A page you saved is named in News by whose page it is, not by your saved pages' source (0286: rows read "Saved"
+    over Edwin Arbus's statement on x.com): a tweet by its account (@user), else its publication; it says it was saved
+    by you. It still leads when it is the story's origin: often the original article, the best page to read."""
+    if row.get("platform") != "saved":
+        return
+    from insight_core.utils.addresses import host_of, is_tweet, publication_of, tweet_author
+    url = row.get("url") or ""
+    user = tweet_author(url) if is_tweet(url) or host_of(url) in ("twitter.com", "x.com") else None
+    name = f"@{user}" if user else publication_of(host_of(url))
+    if name:
+        row["source_display_name"] = name
+        if isinstance(row.get("byline"), dict):
+            row["byline"] = {**row["byline"], "via": name}
+    row["saved_by_you"] = True
+
 class NewsService:
     def __init__(self, db_url: str, *, repo: NewsRepository | None = None,
                  clock: Callable[[], datetime] | None = None):
@@ -241,6 +285,13 @@ class NewsService:
             run, note = self.rows_of(cur, mark)
             answer = {**self.news_on(cur, scope, mx_run=run, order=order), "mark": "x" if run else "ix",
                       "fallback": note is not None, "note": note}
+            if run:
+                extras, sections = markx_extras(cur)
+                for i in answer["items"]:
+                    got = extras.get(i["story"]["id"])
+                    if got:
+                        i["news"]["markx"] = got
+                answer["sections"] = sections
         answer = read_state(answer, unread)
         if limit is None:
             return answer
@@ -305,6 +356,8 @@ class NewsService:
         one_source = feed_scope.kind in ("source", "voice")
         now = self.clock()
         rows = self.repo.news_posts(cur, feed_scope, now - timedelta(days=NEWS_DAYS), news_id, mx_run=mx_run)
+        for row in rows:
+            saved_page_named(row)
         followed = lru_cache(maxsize=1)(lambda: ReaderRepository.followed_accounts(cur))
         owners = self.repo.owners(cur)
         by_story: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -406,8 +459,11 @@ class NewsService:
                 s = r["score"] if r else news_rank.combine(None, news_rank.coverage(i["news"]["score"]))
                 return news_rank.personal_score(s, (i["news"].get("personal") or {}).get("factor")
                                                 if want == "personal" else None)
+            # the last 48 hours first, then the notable lane (significant rows of the week coverage would bury), then
+            # the rest by part (0286: the lane above everything put five rows of Nov 23-25 over all of Nov 27-28);
             # stable: the score's order breaks ties
-            items.sort(key=lambda i: (not i["news"]["notable"], PARTS.index(i["news"]["part"]), -score(i)))
+            items.sort(key=lambda i: (0 if i["news"]["part"] == "recent" and not i["news"]["notable"]
+                                      else 1 if i["news"]["notable"] else 2, PARTS.index(i["news"]["part"]), -score(i)))
         return {"items": items, "order": want}
 
     def row_of(self, cur: Any, post_id: str, source_id: str) -> Optional[Dict[str, Any]]:

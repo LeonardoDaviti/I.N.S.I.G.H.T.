@@ -51,3 +51,49 @@ no feature is removed (0285's rule).
 
 Merge slices after Part 2's first layers: Mark X's own join records; the 27 readers of Mark IX's tables moved one at
 a time (compare); News from Mark X rows only (one voice count); Classics and Discover counts; Mark IX's job stops.
+
+## Owner 2026-11-29
+- "Mark X pages news tab will be moved in our main feeds news tab": one News, Mark X's, in the reader's News tab
+  (scopes, unread, read marking, Later kept); the Mark X page keeps no second News.
+- "lets do it": build and merge News 2.0 (Part 1 rest + Part 2) on main.
+- Reader bugs to fix (owner: "I have same issues as you had as reader"), seen 2026-11-29 on production:
+  1. one story in two rows: "OpenAI countersues Apple…" (Daring Fireball, 9to5Mac, Engadget, TechCrunch) and
+     "…alleging it stole trade secrets" (The Information, Guardian);
+  2. one post in two rows: badlogicgames in both "Michael Nielsen takes down his neural nets book" rows;
+  3. old rows above today's in the personal order (Nov 23-25 on top; the first Nov 28 row 10th);
+  4. a post's title as the row's headline ("GLM-5.4 is now available to all GLM Coding Plan users.");
+  5. "2 voices" with one post listed (the second voice a repost): "AMD publishes two new kernels…";
+  6. one story split: "Claude did worse on kernel task when told no one was watching" apart from the
+     Anthropic hidden-safeguards ("sabotage") row;
+  7. a saved page leading a row ("Saved" as the source);
+  8. a source shown as its address ("https://www.anthro…");
+  9. a release headline over follow-up developments ("…Fable 5.2 and Mythos 5.2 with faster, cheaper generation").
+- Sources added 2026-11-29: the three "Unprompted" YouTube channels (@UnpromptedPod, @truly_unprompted,
+  @unpromptedExplained) and Unbounce's "Unprompted: AI, Marketing and You" playlist feed (the YouTube reader warns
+  "Invalid YouTube RSS URL" for a playlist feed but read 2 posts: check). madrodot.blog skipped (no such host).
+
+## v10.57 (built 2026-11-29, each step proven on the 2026-11-27 copy)
+- Notable lane after the last 48 hours (was above every part); a saved page named by its publisher (@user for a
+  tweet), still leading when it is the origin (50 of 537 rows renamed; order and leads unchanged).
+- Voices (owner: "of course it is b"): a tweet another source wrote is its author's one voice; a reposter is no
+  voice, named on the row ("↻ reposted by @…") and with its author's voice. Mark IX's rules now count as Mark X's.
+  Copy: 120 of 1,088 News rows change, 86 leave News (one tweet passed around, e.g. Clément Delangue's tweet
+  retweeted by 4 accounts was "4 voices"; an owner's blog plus its own tweet is one). The grouping stamp moves:
+  a regroup runs behind new posts after deploy.
+- Event keys (News 2.0 layer 2): main specific subject (a named thing as it is, a model/product/software only as
+  one release; half the story's posts) + kind of happening, begun within 3 days: a merge question in both passes
+  (the second pass never compared two Mark IX-made stories: Inkling 2 Mini's launch in rows of 31 and 7). Copy:
+  +111 merge questions (94 new, about $0.20), 2 merges from answers already given (Gemini 3.5 Flash GA 3+13,
+  a TurboQuant study 3+5), every other story the same.
+- Related layer (layer 3): one specific subject of any kind within the connect window is a connect question (77 in
+  10 days on the copy: GTA VI's revenue and biggest launch, FISA's renewal, GPT-6.2 Astra's sketchbook result).
+  Built, OFF (Config.related_keys): with it on, test_markx_units' rule "the decision run is the same without any
+  unit or attach row" fails 4 of 6 runs (its connect questions differ); next: find why, then on.
+- One News: the reader's News rows carry Mark X's parts (chains, came true, sources differ, retold, surging), "In
+  sections" and "How Mark X built it" (the old Mark X News in place); the Mark X page's News tab points there and
+  keeps back-in-the-news and the roundups. Copy: 1,088 of 1,088 rows with Mark X's parts, +0.1 s a load.
+- Feed: 3+ old finds of one source in a row fold into one line ("Found 20 older posts from Stripe Newsroom ·
+  published 2023 · Show").
+- YouTube: a playlist's feed is read as the playlist (Unbounce's "Unprompted").
+Not yet: the sabotage-kernel split (its subject "Claude" is a family: no key); placement on arrival; story-card
+judging; the accuracy set.

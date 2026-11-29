@@ -247,21 +247,17 @@ def score(reports: int, shares: int, mentions: int) -> float:
 
 def tally(posts: Sequence[StoryPost], post_roles: Dict[str, str], mentioned_by: Iterable[StoryPost]
           ) -> Tuple[int, int, int]:
-    """(reports, shares, mentions): each voice once, in its strongest role. A source that reposted a tweet is a share,
-    the tweet's author a report."""
+    """(reports, shares, mentions): each voice once, in its strongest role. The author of a tweet another source holds
+    is a report; a source that only reposted it is no voice (utils/voice.py, 0286)."""
     best: Dict[str, str] = {}
     posts = [p for p in posts if voice.is_voice(p.kind)]   # a page you saved is no voice
     for p in posts:   # each voice as its owner's
         role = post_roles[p.id]
-        own = voice.voice_of(p, voice.Policy.NEWS_IX)
+        own = voice.voice_of(p, voice.Policy.NEWS_IX)   # another source's tweet: its author's voice
+        if p.author_source:
+            role = "report"
         if best.get(own) != "report":
             best[own] = role
-    for p in posts:
-        voices = dict(zip(p.other_sources, voice.others_of(p, voice.Policy.NEWS_IX)))
-        if p.author_source:
-            best[voices[p.author_source]] = "report"
-        for source_id in p.reposters:
-            best.setdefault(voices[source_id], "share")
     reports = sum(1 for role in best.values() if role == "report")
     mentions = len({voice.voice_of(p, voice.Policy.NEWS_IX) for p in mentioned_by} - set(best))
     return reports, len(best) - reports, mentions

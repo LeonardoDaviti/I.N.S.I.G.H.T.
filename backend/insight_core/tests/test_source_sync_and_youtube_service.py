@@ -391,6 +391,20 @@ class YouTubeServiceTests(unittest.TestCase):
         self.assertEqual(result["channel_id"], "UCHkYOD-3fZbuGhwsADBd9ZQ")
         self.assertIn("/channel/UCHkYOD-3fZbuGhwsADBd9ZQ", result["channel_url"])
 
+    def test_a_playlist_feed_lists_the_playlist(self):
+        """0286: a playlist's own feed ("Invalid YouTube RSS URL" before) is read as the playlist, not a channel's
+        videos tab."""
+        feed = "https://www.youtube.com/feeds/videos.xml?playlist_id=PLabc123"
+        result = self.service._normalize_channel_ref(feed)
+        self.assertEqual((result["playlist_id"], result["channel_url"], result["rss_url"]),
+                         ("PLabc123", "https://www.youtube.com/playlist?list=PLabc123", feed))
+        runs = []
+        self.service._run_ytdlp_json = lambda args, timeout: runs.append(args) or {"entries": [{"id": "v1"}]}
+        self.assertEqual([e["id"] for e in self.service._list_channel_entries(result["channel_url"], limit=5)], ["v1"])
+        self.assertEqual(runs[0][-1], "https://www.youtube.com/playlist?list=PLabc123")
+        self.service._list_channel_entries("https://www.youtube.com/@chan", limit=5)
+        self.assertEqual(runs[1][-1], "https://www.youtube.com/@chan/videos", "a channel: its videos tab")
+
     def test_an_archive_lists_from_its_start_to_the_channels_end_on_the_scan_budget(self):
         """An archive runs until the channel ends, so its listing is a channel scan (0015)."""
         runs = []

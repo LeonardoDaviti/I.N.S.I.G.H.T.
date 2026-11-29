@@ -47,8 +47,10 @@ class Policies(unittest.TestCase):
     """Each policy is the rule its callers counted by before (seeded worlds)."""
 
     def test_mark_ix_stories_and_news_count_as_before(self):
+        """As before for every post that holds no other source's tweet and has no reposter; a reposted tweet is its
+        author's voice since 0286 (test_the_policies_differ_where_the_engines_do)."""
         for seed in range(SEEDS):
-            posts = world(random.Random(seed))
+            posts = [p for p in world(random.Random(seed)) if not p.other_sources]
             self.assertEqual(voice.count(posts, voice.Policy.STORIES_IX), old.count_voices(posts), seed)
             self.assertEqual(voice.count(posts, voice.Policy.NEWS_IX), old.count_voices(posts, by_owner=True), seed)
             for p in posts:
@@ -85,8 +87,11 @@ class Policies(unittest.TestCase):
                   sp("b", "s2", "telegram", content_hash="h", text_chars=500)]
         self.assertEqual(voice.count(copies, voice.Policy.STORIES_IX), 1)
         self.assertEqual(voice.count([voice.Said(p.source_id, p.kind) for p in copies], voice.Policy.MARKX), 2)
-        reposted = [sp("a", "s1", "x", author="acme", author_source="s9")]
-        self.assertEqual(voice.count(reposted, voice.Policy.STORIES_IX), 2, "the feed and the author's source")
+        # owner 2026-11-29 (0286): a reposted tweet is its author's voice only, in every policy (it was 2 in Mark IX's)
+        reposted = [sp("a", "s1", "x", author="acme", author_source="s9", reposters=("s7",))]
+        self.assertEqual(voice.count(reposted, voice.Policy.STORIES_IX), 1, "the author's source only")
+        self.assertEqual(voice.count(reposted, voice.Policy.NEWS_IX), 1)
+        self.assertEqual(voice.voice_of(reposted[0], voice.Policy.STORIES_IX), "source:s9")
         self.assertEqual(voice.count([voice.Said("s1", "x", "s9")], voice.Policy.MARKX), 1, "the author's source only")
 
 

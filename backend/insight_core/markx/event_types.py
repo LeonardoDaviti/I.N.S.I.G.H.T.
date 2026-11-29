@@ -210,6 +210,75 @@ def of_stories(cur: Any, stories: Mapping[str, Sequence[str]]) -> Dict[str, Opti
     return {s: folds.story_type([got[p] for p in ps if p in got]) for s, ps in stories.items()}
 
 
+KEY_WINDOW_DAYS = 3      # an event key's two stories begin at most this far apart: the saga guard (0281 E)
+KEY_SHARE = 0.5          # a story's main subject: the specific subject of at least this share of its posts
+
+
+def main_subjects(cur: Any, stories: Mapping[str, Sequence[str]], pol: "pairing.Policy",
+                  share: float = KEY_SHARE) -> Dict[str, str]:
+    """{story: its main subject's entity id}: the specific subject (pairing.specific under `pol`) that at least
+    `share` of the story's posts have as a subject, the most such posts first, then the entity id; stories without
+    one are absent."""
+    ids = sorted({str(p) for ps in stories.values() for p in ps})
+    if not ids:
+        return {}
+    cur.execute("""SELECT DISTINCT m.post_id::text, e.id::text, e.type, e.level, e.version, e.variant, e.build, e.status
+                     FROM mx_mentions m JOIN mx_entities e ON e.id = m.entity_id
+                    WHERE m.role = 'subject' AND m.post_id = ANY(%s::uuid[])
+                    ORDER BY 1, 2""", (ids,))
+    of: Dict[str, set] = {}
+    for pid, eid, type_, level, version, variant, build, status in cur.fetchall():
+        if pairing.specific(pol, type_, level=level, version=version, variant=variant, build=build, status=status):
+            of.setdefault(pid, set()).add(eid)
+    out: Dict[str, str] = {}
+    for s, ps in stories.items():
+        counts: Dict[str, int] = {}
+        for p in ps:
+            for eid in of.get(str(p), ()):
+                counts[eid] = counts.get(eid, 0) + 1
+        best = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        if best and best[0][1] >= share * len(ps):
+            out[s] = best[0][0]
+    return out
+
+
+# a named thing is specific as it is (a problem, a law, an event: "Riemann Hypothesis" in two stories of one claim,
+# the 2026-11-27 copy); a model, product or software only as one release (its version, variant or checkpoint)
+KEY_ALWAYS = ("paper", "document", "dataset", "method", "law", "event", "other")
+
+
+def key_policy() -> "pairing.Policy":
+    """The event key's specific subject: DEVELOPS' rule with KEY_ALWAYS named things (0286)."""
+    return pairing.policy(pairing.DEVELOPS, always_types=KEY_ALWAYS,
+                          release_types=("model", "software", "product"))
+
+
+def key_pairs(cur: Any, stories: Mapping[str, Sequence[str]], first: Mapping[str, datetime],
+              pol: Optional["pairing.Policy"] = None, days: int = KEY_WINDOW_DAYS,
+              same_kind: bool = True) -> List[Tuple[str, str]]:
+    """News 2.0's event key (0286): the story pairs (x < y) that report one happening by its key, their main subject
+    (`main_subjects`) and their kind of happening (`of_stories`), begun at most `days` apart. A merge question, never
+    a rule: the judge decides (two Gemini 4 Hydrogen releases, three Qwen3.8-27B LoRA rows of the 2026-11-27 copy;
+    the GLM-5.4 launch in two rows on production 2026-11-29). With `same_kind` off, one subject of any two kinds:
+    the related layer's candidates (a claim and what was said about it). Ordered by the pair."""
+    subjects = main_subjects(cur, stories, pol or key_policy())
+    kinds = of_stories(cur, {s: stories[s] for s in subjects}) if same_kind else {}
+    by_key: Dict[Tuple[str, str], List[str]] = {}
+    for s, eid in subjects.items():
+        if not same_kind:   # the related layer's key: one subject, any kind of happening (`connect` asks how)
+            by_key.setdefault((eid, ""), []).append(s)
+        elif kinds.get(s):
+            by_key.setdefault((eid, kinds[s]), []).append(s)
+    out = set()
+    for ss in by_key.values():
+        ss = sorted(ss)
+        for i, x in enumerate(ss):
+            for y in ss[i + 1:]:
+                if x in first and y in first and abs(first[x] - first[y]).total_seconds() <= days * 86400:
+                    out.add((x, y))
+    return sorted(out)
+
+
 def typed_sql(post: str, types: str, guides: Sequence[str] = TYPE_GUIDES) -> str:
     """A SQL condition: the post (the column `post`) has one of the event types the parameter `types` names (a
     text[] placeholder, e.g. "%(types)s"), by the same guide order as `of_posts`. For a query over many posts (a
