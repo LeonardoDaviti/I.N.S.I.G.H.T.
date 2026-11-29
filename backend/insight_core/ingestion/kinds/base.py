@@ -64,6 +64,7 @@ class PolitenessProfile:
     batch_cooldown_s: float = 0.0
     live_pages_rate_limited: bool = False
     cadence_floor: timedelta = timedelta(0)
+    cadence_ceiling: Optional[timedelta] = None   # a kind's longest wait between successful fetches (None: none)
     min_posts_per_fetch: int = 0
     requires: Literal["none", "ytdlp", "telegram_creds", "reddit_creds"] = "none"
     blocking_io: bool = False            # the kind's fetch/inspect/archive run in a thread

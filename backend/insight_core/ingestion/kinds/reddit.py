@@ -55,7 +55,10 @@ NO_CREDENTIALS = f"Reddit closed its feeds: add Reddit credentials in {CONNECTIO
 REFUSED_CREDENTIALS = (f"Reddit refused the app's credentials: check the client id and secret in "
                        f"{CONNECTIONS_HINT}")
 
-REDDIT_PROFILE = PolitenessProfile(concurrency_pool="host-lock", page_delay_s=2, requires="reddit_creds")
+# A subreddit's round follows its own post rate (the schedule's tiers over mean_gap_seconds), bounded 1-12 h: never more
+# often than the ingestion tick, never so rarely that a busy subreddit's "new" page scrolls past unread (0293).
+REDDIT_PROFILE = PolitenessProfile(concurrency_pool="host-lock", page_delay_s=2, requires="reddit_creds",
+                                   cadence_floor=timedelta(hours=1), cadence_ceiling=timedelta(hours=12))
 
 # The browser session (0293)
 SESSION_SITE = "reddit"

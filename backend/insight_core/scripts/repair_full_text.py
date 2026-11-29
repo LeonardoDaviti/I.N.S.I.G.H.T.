@@ -3,6 +3,7 @@
     python -m insight_core.scripts.repair_full_text [--dry-run] [--source ID] [--limit N] [--retry]
     python -m insight_core.scripts.repair_full_text --rule [--dry-run] [--source ID] [--limit N]
     python -m insight_core.scripts.repair_full_text --entities [--dry-run] [--source ID]
+    python -m insight_core.scripts.repair_full_text --browser [--dry-run] [--source ID] [--limit N]
 
 Which posts: a body shorter than full_text.SHORT_BODY_CHARS, or a paid teaser (metadata.paywalled), never read
 from its page, newest first. How each is read again:
@@ -21,6 +22,12 @@ Polite: one site's posts one at a time, full_text.PAGE_DELAY_S apart, up to SITE
 site failing STOP_AFTER_FAILURES times in a row is left for the next run. Every read is marked
 metadata.full_text_checked_at (--retry includes those) and counted in metadata.page_tries; a failed request is
 not marked checked. --dry-run prints what a run would read. The summary is printed as JSON.
+
+--browser (0293, the owner's one-off, never automatic): the generic RSS posts stored before the browser fallback
+whose last read ended needs_script or http:403 (BROWSER_OUTCOMES; never the nothing_longer ones), read again through
+full_text.read_page with the browser service, which renders a needs-script page and a bot wall's 403 once (a plain
+403 stays as it was). Only while INSIGHT_BROWSER_URL is set; one site at a time (BROWSER_SITE_CONCURRENCY), the
+service's own pace on top. Run --dry-run first: it reads nothing and lists the posts by site.
 
 --entities reads no page: it decodes HTML codes ("That&#39;s") left in stored plain text (every post, or
 --source's); with --dry-run it only counts.
@@ -43,7 +50,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 from insight_core.db import database as db  # noqa: E402
 from insight_core.db.repo_posts import FULL_TEXT_CHECKED, PAGE_TRIES_KEY, PostsRepository  # noqa: E402
-from insight_core.ingestion import full_text  # noqa: E402
+from insight_core.ingestion import browser as browser_mod, full_text  # noqa: E402
 from insight_core.ingestion.http import HttpError, KindHttp  # noqa: E402
 from insight_core.ingestion.kinds import KindRegistry  # noqa: E402
 from insight_core.ingestion.kinds import x_articles  # noqa: E402
@@ -55,6 +62,8 @@ from insight_core.utils.content_fingerprints import decode_entities  # noqa: E40
 logger = logging.getLogger("insight.scripts.repair_full_text")
 
 SITE_CONCURRENCY = 4
+BROWSER_SITE_CONCURRENCY = 1     # --browser: one site at a time; the browser service paces each site itself
+BROWSER_OUTCOMES = ("needs_script", "http:403")
 STOP_AFTER_FAILURES = 3
 
 Item = Tuple[Dict[str, Any], Any]  # (candidate post, its source kind)
@@ -102,15 +111,18 @@ class Repair:
 
     async def run(self, *, dry_run: bool = False, source_id: Optional[str] = None,
                   limit: Optional[int] = None, retry: bool = False, entities: bool = False,
-                  rule: bool = False) -> Dict[str, Any]:
+                  rule: bool = False, browser: bool = False) -> Dict[str, Any]:
         if entities:
             return await asyncio.to_thread(self._decode_entities, dry_run, source_id)
+        if browser and browser_mod.configured() is None:
+            return {"error": "The browser service is not configured (INSIGHT_BROWSER_URL): nothing to read through it."}
         with db.connection(self.db_url) as conn, conn.cursor() as cur:
             posts = self.posts.full_text_candidates(
                 cur, short_chars=full_text.SHORT_BODY_CHARS, source_id=source_id, retry=retry, limit=limit,
                 rule=full_text.FULL_TEXT_RULE if rule else None, outcomes=full_text.READ_AGAIN_OUTCOMES,
-                skip_hosts=sorted(full_text.NOT_ARTICLE_HOSTS) if rule else ())
-        sites, skipped = plan(posts, self.registry, rule=rule)
+                skip_hosts=sorted(full_text.NOT_ARTICLE_HOSTS) if (rule or browser) else (),
+                last_outcomes=BROWSER_OUTCOMES if browser else ())
+        sites, skipped = plan(posts, self.registry, rule=rule or browser)
         summary: Dict[str, Any] = {
             "candidates": len(posts),
             "to_read": sum(len(items) for items in sites.values()),
@@ -121,7 +133,7 @@ class Repair:
             busiest = sorted(sites.items(), key=lambda site: (-len(site[1]), site[0]))
             summary["by_site"] = {host: len(items) for host, items in busiest}
             return summary
-        gate = asyncio.Semaphore(SITE_CONCURRENCY)
+        gate = asyncio.Semaphore(BROWSER_SITE_CONCURRENCY if browser else SITE_CONCURRENCY)
 
         async def one_site(host: str, items: List[Item]) -> None:
             async with gate:
@@ -234,6 +246,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--retry", action="store_true", help="include posts an earlier run already read")
     parser.add_argument("--rule", action="store_true",
                         help="the teasers left short, read again once per version of the rules (issue 0140)")
+    parser.add_argument("--browser", action="store_true",
+                        help="the needs_script and http:403 posts, read again through the browser service (0293)")
     parser.add_argument("--entities", action="store_true",
                         help="read no page; decode the HTML codes (&#39;) in stored posts' text")
     return parser.parse_args(argv)
@@ -253,7 +267,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     registry = KindRegistry.default(http, YouTubeService(db_url), db_url=db_url)
     summary = asyncio.run(Repair(db_url, http=http, registry=registry).run(
         dry_run=args.dry_run, source_id=args.source, limit=args.limit, retry=args.retry, entities=args.entities,
-        rule=args.rule))
+        rule=args.rule, browser=args.browser))
     print(json.dumps(summary, indent=2))
     return 0
 

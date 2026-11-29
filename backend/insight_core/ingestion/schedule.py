@@ -109,7 +109,7 @@ class Availability:
     reddit_reason: str | None = None
 
 
-IntervalBasis = Literal["override", "tier", "probation", "backlog_guard", "profile_floor"]
+IntervalBasis = Literal["override", "tier", "probation", "backlog_guard", "profile_floor", "profile_ceiling"]
 
 
 @dataclass(frozen=True)
@@ -250,6 +250,10 @@ def fetch_interval(stats: CadenceStats, profile: PolitenessProfile) -> tuple[tim
     # a yt-dlp run, the most expensive fetch there is.
     if profile.cadence_floor > base:
         base, basis = profile.cadence_floor, "profile_floor"
+
+    # A kind's longest wait (0293: a subreddit read through the owner's session, 1-12 h by its own post rate).
+    if profile.cadence_ceiling is not None and base > profile.cadence_ceiling:
+        base, basis = profile.cadence_ceiling, "profile_ceiling"
 
     # Backlog guard, applied last and allowed to go below the floor: poll a feed that exposes
     # N items while it is a quarter full, long before it can push out posts we never saw.

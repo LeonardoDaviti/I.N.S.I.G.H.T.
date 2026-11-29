@@ -364,6 +364,15 @@ class D_SessionThread(unittest.TestCase):
         self.assertEqual((got["state"], got["names"], got["pages"], got["actions"]),
                          ("ok", ["examplesub", "othersub", "fourthsub"], 2, 2))
 
+    def test_6_a_session_page_never_reaches_a_private_address(self):
+        before = hits()
+        got = call(SVC, "POST", "/session/login_open", {"site": "reddit", "address": f"http://testweb:8000/probe/?host={WEB}"})
+        self.assertEqual(got["state"], "ok")
+        after = hits()
+        self.assertGreater(after.get("/allowed-hit.png", 0), before.get("/allowed-hit.png", 0))   # its own site loads
+        for path in ("/private-hit.png", "/private-fetch"):
+            self.assertEqual(after.get(path, 0), before.get(path, 0), path)                     # never asked
+
     def test_3_a_thread_elsewhere_is_refused(self):
         got = call(SVC, "POST", "/session/thread", {"site": "reddit", "url": "http://limitweb:8000/r/x/comments/y/",
                                                     "max_clicks": 2})

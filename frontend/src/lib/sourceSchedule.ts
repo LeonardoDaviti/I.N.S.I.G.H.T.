@@ -46,6 +46,7 @@ function cadenceReason(row: Pick<SourceHealthRow, 'interval_basis' | 'mean_gap_h
     case 'probation': return 'new source, until it has 3 dated posts';
     case 'backlog_guard': return 'often enough to catch every post its feed lists';
     case 'profile_floor': return 'the least wait for its kind';
+    case 'profile_ceiling': return 'the longest wait for its kind';
     default: return row.mean_gap_hours !== null && row.mean_gap_hours !== undefined
       ? `it posts about every ${formatHours(row.mean_gap_hours)}`
       : 'from how often it posts';

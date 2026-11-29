@@ -95,6 +95,10 @@ FAMILIES: Dict[str, Tuple[str, str]] = {
     "insight_alert_process_resident_bytes": ("gauge", "The resident memory above which a process alerts "
                                              "(INSIGHT_ALERT_RSS_MB; deploy/prometheus/insight-alerts.yml)."),
     "insight_metrics_seconds": ("gauge", "Seconds this page took to read."),
+    "insight_browser_up": ("gauge", "1 when the browser service (0293) answered this scrape, 0 when it did not."),
+    "insight_browser_today": ("gauge", "The browser service's counts today (UTC), by counter: requests, actions, renders, "
+                              "limited (429s), challenges, logouts, refused."),
+    "insight_browser_paused": ("gauge", "1 for a session site the browser service has paused now."),
 }
 
 
@@ -363,12 +367,41 @@ def collect(db_url: str, *, now: Optional[datetime] = None, procs: Optional[Dict
             except Exception:  # noqa: BLE001 - one part never empties the page
                 logger.exception("Metrics: the %s part failed", name)
                 errors.add(1, part=name)
+    try:
+        browser(page)
+    except Exception:  # noqa: BLE001
+        logger.exception("Metrics: the browser part failed")
+        errors.add(1, part="browser")
     version = os.getenv("INSIGHT_VERSION") or "dev"
     page("insight_build_info").add(
         1, version=version, commit=(os.getenv("INSIGHT_COMMIT") or "")[:12])
     page("insight_alert_process_resident_bytes").add(_bytes(env_float("INSIGHT_ALERT_RSS_MB", ALERT_RSS_MB)))
     page("insight_metrics_seconds").add(round(time.monotonic() - t0, 4))
     return page
+
+
+BROWSER_TIMEOUT_S = 3.0
+
+
+def browser(page: Page, client: Any = None) -> None:
+    """The browser service's counters today (0293), asked of the service itself (its counts live there, on its state
+    volume), only when it is configured; a short timeout, so a stopped service is insight_browser_up 0, never a slow
+    page."""
+    import asyncio
+    from insight_core.ingestion import browser as browser_mod
+    client = client or browser_mod.configured()
+    if client is None:
+        return
+    try:
+        stats = asyncio.run(asyncio.wait_for(client.stats(), BROWSER_TIMEOUT_S))
+    except Exception:  # noqa: BLE001 - the service down is a number on the page, not a failed page
+        page("insight_browser_up").add(0)
+        return
+    page("insight_browser_up").add(1)
+    for name, value in sorted((stats.get("today") or {}).items()):
+        page("insight_browser_today").add(value, counter=name)
+    for site, state in sorted((stats.get("sites") or {}).items()):
+        page("insight_browser_paused").add(1 if state.get("paused_until") else 0, site=site)
 
 
 def exposition(db_url: str, **kwargs: Any) -> str:

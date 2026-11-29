@@ -1121,14 +1121,36 @@ class PostsRepository:
     def full_text_candidates(self, cur: Cursor, *, short_chars: int, source_id: Optional[str] = None,
                              retry: bool = False, limit: Optional[int] = None,
                              rule: Optional[int] = None, outcomes: Sequence[str] = (),
-                             skip_hosts: Sequence[str] = ()) -> List[Dict[str, Any]]:
+                             skip_hosts: Sequence[str] = (), last_outcomes: Sequence[str] = ()) -> List[Dict[str, Any]]:
         """Stored posts shorter than short_chars, or a paid teaser, never read from their page, newest first, each
         with its source. retry includes those a repair already tried.
 
         With `rule`: instead, posts never read in full whose metadata.full_text_rule is older than `rule` and whose
         last read ended in `outcomes` or none; short, or linking to their own address; no paid teaser; none at or
-        under `skip_hosts`."""
-        if rule is not None:
+        under `skip_hosts`.
+
+        With `last_outcomes` (the browser repair, 0293): instead, posts never read in full, no paid teaser, no
+        citation, whose last page read ended in one of them, none at or under `skip_hosts`."""
+        if last_outcomes:
+            hosts = "|".join(re.escape(host) for host in skip_hosts) or r"no-host\.invalid"
+            cur.execute(
+                f"""
+                SELECT p.id, p.url, p.title, p.content, p.content_html, p.metadata,
+                       s.id, s.platform, s.handle_or_url, s.settings
+                FROM posts p JOIN sources s ON s.id = p.source_id
+                WHERE NOT p.metadata ? '{FULL_TEXT_FLAG}'
+                  AND NOT p.metadata ? '{CITES_KEY}'
+                  AND NOT p.metadata @> '{{"paywalled": true}}'
+                  AND p.metadata -> '{PAGE_OUTCOME_KEY}' ->> 'outcome' = ANY(%(outcomes)s)
+                  AND coalesce(p.url, '') !~* %(skip)s
+                  AND (%(source_id)s::uuid IS NULL OR s.id = %(source_id)s::uuid)
+                ORDER BY p.published_at DESC NULLS LAST, p.id
+                LIMIT %(limit)s
+                """,
+                {"outcomes": list(last_outcomes), "source_id": source_id, "limit": limit,
+                 "skip": rf"^https?://([^/?#]*\.)?({hosts})([/:?#]|$)"},
+            )
+        elif rule is not None:
             hosts = "|".join(re.escape(host) for host in skip_hosts) or r"no-host\.invalid"
             cur.execute(
                 f"""

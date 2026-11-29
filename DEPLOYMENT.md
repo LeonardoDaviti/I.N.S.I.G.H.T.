@@ -416,6 +416,20 @@ its rank; a post of a subreddit you follow only gains that sighting on the subre
 the feed source and counts as its subreddit's voice; no subreddit ever becomes a source by itself. Once a day the
 feed's round also reads the account's subscriptions page; Discover then lists "Subreddits from your Reddit": joined
 there but not followed, or whose feed posts reached News or a track 3+ times in 14 days (an unmeasured bar).
+A subreddit's round follows its own post rate (the schedule's tiers), within 1-12 hours. A session page's own
+requests pass the same public-address rule as everything else (Chromium's route interception: a page never reaches
+the compose network, the host or the LAN; Playwright turns the browser's HTTP cache off while routing is on).
+The service's counters today (requests, actions, renders, limited, challenges, logouts, refused) are on `/metrics`
+(`insight_browser_today{counter=…}`, `insight_browser_up`, `insight_browser_paused{site=…}`, asked of the service with
+a 3 s timeout) and on the Browser sessions section.
+
+Posts stored before the browser fallback as needs_script or http:403 are read again only when you ask, once:
+
+    docker compose exec ingestion python -m insight_core.scripts.repair_full_text --browser --dry-run   # lists them
+    docker compose exec ingestion python -m insight_core.scripts.repair_full_text --browser [--limit N]
+
+one site at a time, through the service's pace; a plain 403 (no bot wall) stays as it was; nothing_longer posts are
+never part of it. It is no automatic repair.
 The API's WebSocket for the window needs the `websockets` package (requirements.txt) and nginx's `/api` upgrade
 headers (frontend/nginx.conf has them).
 

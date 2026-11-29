@@ -15,6 +15,7 @@
                       "View more comments" bringing a "3 more replies"), each beside a permalink to /trap/<key>
   /                   the home feed: the home records fixture as a listing
   /subreddits/mine/   the subscriptions list, two pages (a side link that is no subscription)
+  /probe/?host=H      a page asking for its own image and for H's (a private host the session must never reach)
   /hits               how many times each path was asked (the tests read it)
 """
 from __future__ import annotations
@@ -168,6 +169,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, "<html><head><title>Log in</title></head><body><form>log in</form></body></html>")
         if path == "/r/examplesub/comments/ex6/thread/":
             return self._send(200, THREAD)
+        if path == "/probe/":
+            other = html.escape(urllib.parse.parse_qs(self.path.partition("?")[2]).get("host", ["127.0.0.1"])[0])
+            return self._send(200, "<html><head><title>Probe</title></head><body>"
+                                   '<img src="/allowed-hit.png">'
+                                   f'<img src="http://{other}:8000/private-hit.png">'
+                                   '<img src="http://127.0.0.1:8790/health">'
+                                   f"<script>fetch('http://{other}:8000/private-fetch')</script></body></html>")
         if path.startswith("/trap/"):
             return self._send(200, "<html><head><title>A permalink page</title></head><body>left</body></html>")
         if path == "/":

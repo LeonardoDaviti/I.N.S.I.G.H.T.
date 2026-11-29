@@ -16,6 +16,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 
+from . import guard
 from .sites import Site
 
 PROFILES = Path(os.getenv("BROWSER_PROFILES", "/profiles"))
@@ -72,12 +73,43 @@ class Counter:
             self.blocked = True
 
 
+class PrivateGuard:
+    """Every request a session page makes passes INSIGHT's public-address rule (guard.check), as Lightpanda's
+    --block-private-networks does for renders: a page can never reach the compose network, the host or the LAN. Each
+    host is resolved once per opened session (a dict; a session lasts one call)."""
+
+    def __init__(self) -> None:
+        self.verdicts: Dict[str, bool] = {}
+        self.blocked = 0
+
+    def allowed(self, url: str) -> bool:
+        scheme = urllib.parse.urlsplit(url).scheme.lower()
+        if scheme not in ("http", "https", "ws", "wss"):
+            return True    # data:, blob:, about: never leave the browser
+        host = guard.host_of(url)
+        if host not in self.verdicts:
+            try:
+                guard.check(url.replace("ws", "http", 1) if scheme.startswith("ws") else url)
+                self.verdicts[host] = True
+            except guard.Refused:
+                self.verdicts[host] = False
+        return self.verdicts[host]
+
+    async def route(self, route: Any) -> None:
+        if await asyncio.to_thread(self.allowed, route.request.url):
+            await route.continue_()
+        else:
+            self.blocked += 1
+            await route.abort("blockedbyclient")
+
+
 class Sessions:
     def __init__(self) -> None:
         self._pw: Any = None
         self._xvfb: Optional[subprocess.Popen] = None
         self._lock = asyncio.Lock()
         self.kept_open: Dict[str, Any] = {}     # site -> context kept open for a login window
+        self.private = PrivateGuard()
 
     def _start_display(self) -> None:
         if self._xvfb is not None and self._xvfb.poll() is None:
@@ -120,6 +152,8 @@ class Sessions:
                     ignore_default_args=["--enable-automation"],
                     args=["--disable-blink-features=AutomationControlled", "--no-first-run",
                           "--disable-dev-shm-usage"])
+                self.private = PrivateGuard()
+                await context.route("**/*", self.private.route)
             try:
                 yield context
             finally:

@@ -523,7 +523,7 @@ export type DecisionKind = 'fetch_new_source' | 'fetch_due' | 'fetch_retry' | 'f
   | 'skip_not_due' | 'skip_backoff' | 'skip_unavailable' | 'skip_disabled';
 export type OutcomeStatus = 'healthy' | 'empty' | 'error' | 'unavailable';
 export type HealthStatus = 'error' | 'backoff' | 'unavailable' | 'due' | 'deferred' | 'disabled';
-export type IntervalBasis = 'override' | 'tier' | 'probation' | 'backlog_guard' | 'profile_floor';
+export type IntervalBasis = 'override' | 'tier' | 'probation' | 'backlog_guard' | 'profile_floor' | 'profile_ceiling';
 export type RunStatus = 'success' | 'partial' | 'failed' | 'skipped_busy' | 'nothing_due';
 
 export interface RunReport {
