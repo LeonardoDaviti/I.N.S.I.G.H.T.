@@ -56,6 +56,9 @@ PAYWALLED = (f"<html><head><title>{TITLE}</title><script type=\"application/ld+j
              + f"</script></head><body><article><p>{TEASER}</p></article></body></html>")
 
 
+BOT_WALLS = json.loads((Path(__file__).parent / "fixtures" / "bot_walls.json").read_text())["cases"]
+
+
 def _feed(*items: tuple) -> str:
     body = "".join(f"<item><title>{title}</title><link>{link}</link><description>{text}</description>"
                    f"<pubDate>Sun, 29 Nov 2026 08:00:00 GMT</pubDate></item>" for link, title, text in items)
@@ -103,6 +106,12 @@ class FullTextThroughTheBrowser(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(browser.rendered, [POST])
         self.assertEqual(_outcome(post)["outcome"], full_text.FULL)
         self.assertIn("Paragraph 39", post["content"])
+
+    async def test_a_403_article_that_loads_a_challenge_script_is_no_bot_wall(self):
+        page = next(c["html"] for c in BOT_WALLS if c["name"] == "article_loading_the_challenge_platform_script")
+        browser = FakeBrowser({POST: RENDERED})
+        post = await self._fetch(_blocked(403, page), browser)
+        self.assertEqual((browser.rendered, _outcome(post)["outcome"]), ([], "http:403"))
 
     async def test_a_plain_403_404_402_451_are_never_rendered(self):
         for status in (403, 404, 402, 451):
@@ -191,6 +200,11 @@ class BrowserClientRules(unittest.IsolatedAsyncioTestCase):
     def test_configured_only_with_the_setting(self):
         self.assertIsNone(browser_mod.configured({}))
         self.assertIsInstance(browser_mod.configured({"INSIGHT_BROWSER_URL": "http://browser:8790"}), BrowserClient)
+
+    def test_the_shared_bot_wall_cases(self):
+        """The cases browser/tests/test_challenge.py runs the service's copy of the rule on too."""
+        for case in BOT_WALLS:
+            self.assertEqual(bot_wall.marker(case["html"]) is not None, case["challenge"], case["name"])
 
     def test_bot_walls_are_told_by_their_markers(self):
         self.assertEqual(bot_wall.marker(WALL), "title:Just a moment...")

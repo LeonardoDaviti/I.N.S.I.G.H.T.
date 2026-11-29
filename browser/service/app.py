@@ -32,8 +32,15 @@ PORT = int(os.getenv("BROWSER_PORT", "8790"))
 STATE = os.getenv("BROWSER_STATE", "/state/pace.json")
 MAX_BODY = 1024 * 1024
 MAX_SCROLLS = 20
-SCROLL_PX = 2500
 SETTLE_MS = 1500
+# A listing's next batch comes late and not on every scroll: on live Reddit (lab probe P1, 2026-11-29) about 25 posts
+# appeared every 3-4 scrolls, with 0 on the scrolls between. So a scroll goes to the page's bottom (where the loader
+# waits), its new records are waited for (at most GROW_WAIT_MS), and the listing ends only after EMPTY_SCROLLS_END
+# scrolls in a row brought nothing (or at max_scrolls, or at a known post).
+GROW_WAIT_MS = 4000
+EMPTY_SCROLLS_END = 4
+_COUNT_JS = "(selector) => document.querySelectorAll(selector).length"
+_TO_BOTTOM_JS = "() => Math.max(600, document.documentElement.scrollHeight - window.scrollY - window.innerHeight)"
 
 pace = pace_mod.Pace(STATE if os.path.isdir(os.path.dirname(STATE) or ".") else None)
 sessions = session.Sessions()
@@ -183,7 +190,7 @@ async def do_listing(body: Dict[str, Any]) -> Dict[str, Any]:
     except pace_mod.Limited as exc:
         return _limited(call, exc, **empty)
     seen: Dict[str, Dict[str, Any]] = {}
-    scrolls, stopped = 0, False
+    scrolls, stopped, empty_run = 0, False, 0
     async with sessions.opened(site, keep=site.name in sessions.kept_open) as context:
         if await session.session_cookie(context, site) is None:
             return _logged_out(call, **empty)
@@ -226,14 +233,21 @@ async def do_listing(body: Dict[str, Any]) -> Dict[str, Any]:
                     await call.act(site.name)
                 except pace_mod.Limited as exc:
                     return result("limited", until=exc.until, reason=exc.reason)
-                await page.mouse.wheel(0, SCROLL_PX)
-                await page.wait_for_timeout(SETTLE_MS)
+                before = await page.evaluate(_COUNT_JS, site.record_selector)
+                await page.mouse.wheel(0, await page.evaluate(_TO_BOTTOM_JS))   # one wheel to the loader
                 scrolls += 1
+                try:
+                    await page.wait_for_function(f"(n) => ({_COUNT_JS})({json.dumps(site.record_selector)}) > n",
+                                                 arg=before, timeout=GROW_WAIT_MS)
+                    await page.wait_for_timeout(SETTLE_MS)   # the rest of the batch
+                except Exception:  # noqa: BLE001 - nothing new on this scroll
+                    pass
                 if counter.limited:
                     until = pace.limit(site.name, "429")
                     return result("limited", until=until, reason="429")
                 found = _merge(await page.evaluate(script), seen)
-                if not found:
+                empty_run = 0 if found else empty_run + 1
+                if empty_run >= EMPTY_SCROLLS_END:
                     break
                 stopped = any(r["id"] in known for r in found)
             return result("ok")

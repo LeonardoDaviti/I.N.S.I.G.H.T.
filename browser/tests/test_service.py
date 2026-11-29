@@ -171,6 +171,11 @@ class C_Render(unittest.TestCase):
         self.assertGreaterEqual(got["requests"], 1)
         self.assertEqual(got["actions"], 1)
 
+    def test_a_normal_page_loading_the_challenge_script_is_no_challenge(self):
+        got = call(SVC, "POST", "/render", {"url": "http://testweb:8000/article/cf"})
+        self.assertEqual((got["state"], got["challenged"], got["marker"]), ("ok", False, None))
+        self.assertEqual(call(SVC, "POST", "/render", {"url": "http://testweb:8000/article/plain"})["state"], "ok")
+
     def test_private_and_unlisted_addresses_are_refused_before_the_browser(self):
         for url in ("http://127.0.0.1:8000/", "http://169.254.169.254/latest/", f"http://{WEB}:8000/article/plain",
                     "file:///etc/passwd"):
@@ -212,9 +217,12 @@ class D_Session(unittest.TestCase):
         self.assertGreater(got["cookie_days_left"], 180)
 
     def test_2_listing_gives_the_fixture_records_and_scrolls_paced(self):
-        got = call(SVC, "POST", "/session/listing", {"site": "reddit", "url": "http://testweb:8000/r/examplesub/new/",
+        # like Reddit: the next batch only every 3rd scroll, 2 s late
+        got = call(SVC, "POST", "/session/listing", {"site": "reddit",
+                                                     "url": "http://testweb:8000/r/examplesub/new/?every=3",
                                                      "known_ids": [], "max_scrolls": 8})
         self.assertEqual(got["state"], "ok", got.get("error"))
+        self.assertEqual(got["scrolls"], 8)   # batches at scrolls 3 and 6; 7 and 8 empty: max_scrolls ends it
         expected = self._records()
         self.assertEqual([r["id"] for r in got["records"]], [r["id"] for r in expected])
         for mine, want in zip(got["records"], expected):
@@ -241,6 +249,20 @@ class D_Session(unittest.TestCase):
                                                      "known_ids": ["t3_ex5"], "max_scrolls": 8})
         self.assertEqual((got["state"], got["stopped_at_known"], got["scrolls"]), ("ok", True, 0))
         self.assertEqual([r["id"] for r in got["records"]], ["t3_ex7", "t3_ex6", "t3_ex5"])
+
+    def test_3b_a_known_post_in_a_late_batch_stops_the_scrolling(self):
+        got = call(SVC, "POST", "/session/listing", {"site": "reddit",
+                                                     "url": "http://testweb:8000/r/examplesub/new/?every=3",
+                                                     "known_ids": ["t3_ex3"], "max_scrolls": 8})
+        self.assertEqual((got["state"], got["stopped_at_known"], got["scrolls"]), ("ok", True, 3))
+        self.assertEqual([r["id"] for r in got["records"]], ["t3_ex7", "t3_ex6", "t3_ex5", "t3_ex4", "t3_ex3"])
+
+    def test_3c_the_end_of_a_listing_is_four_empty_scrolls_in_a_row(self):
+        got = call(SVC, "POST", "/session/listing", {"site": "reddit", "url": "http://testweb:8000/r/examplesub/new/",
+                                                     "known_ids": [], "max_scrolls": 12})
+        self.assertEqual((got["state"], len(got["records"]), got["stopped_at_known"]), ("ok", 7, False))
+        self.assertEqual(got["scrolls"], 2 + 4)   # two batches, then 4 empty scrolls; not 3 (the first empty one)
+        self.assertEqual(got["actions"], 1 + got["scrolls"])
 
     def test_4_a_session_never_goes_to_another_host(self):
         got = call(SVC, "POST", "/session/listing", {"site": "reddit", "url": "http://limitweb:8000/r/examplesub/new/",

@@ -9,7 +9,8 @@
   /api/me.json        names the account when the login cookie is sent
   /login/             a login page
   /r/examplesub/new/  a listing built from the shared records fixture: LISTING_FIRST posts, then LISTING_STEP more
-                      on each scroll (as Reddit's infinite listing)
+                      on every ?every=N-th scroll, 2 s late (as Reddit's infinite listing)
+  /article/cf         a normal article that loads Cloudflare's challenge-platform script (no challenge)
   /hits               how many times each path was asked (the tests read it)
 """
 from __future__ import annotations
@@ -17,12 +18,14 @@ from __future__ import annotations
 import html
 import json
 import os
+import urllib.parse
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FIXTURE = os.getenv("FIXTURE", "/fixtures/listing_records.json")
 FIRST = int(os.getenv("LISTING_FIRST", "3"))
 STEP = int(os.getenv("LISTING_STEP", "2"))
+LOAD_DELAY_MS = int(os.getenv("LISTING_DELAY_MS", "2000"))
 COOKIE = "reddit_session"
 HITS: Counter = Counter()
 
@@ -43,19 +46,22 @@ def _post(record: dict) -> str:
     return f"<shreddit-post {attrs}>{flair}{body}{media}</shreddit-post>"
 
 
-def listing() -> str:
+def listing(every: int = 1) -> str:
+    """LISTING_FIRST posts, then LISTING_STEP more on every `every`-th wheel gesture, LOAD_DELAY_MS after it (Reddit's
+    lazy loader: a batch every 3-4 scrolls, late)."""
     records = json.load(open(FIXTURE, encoding="utf-8"))["records"]
     posts = [_post(r) for r in records]
     return ("<html><head><title>r/examplesub</title><style>shreddit-post{display:block;height:900px}</style></head>"
             "<body><main id=feed></main><script>"
-            f"const posts = {json.dumps(posts).replace('</', '<\\/')}; let shown = 0;"
+            f"const posts = {json.dumps(posts).replace('</', '<\\/')}; let shown = 0, gestures = 0, timer = null;"
             "function more(n) { const end = Math.min(posts.length, shown + n);"
             "  for (; shown < end; shown++) document.getElementById('feed').insertAdjacentHTML('beforeend', posts[shown]);"
             "  if (n !== FIRST_N) fetch('/more?at=' + shown); }"
-            "more(FIRST_N); let busy = false;"
-            "window.addEventListener('scroll', () => { if (busy) return; busy = true;"
-            "  setTimeout(() => { more(STEP_N); busy = false; }, 200); });"
-            "</script></body></html>").replace("FIRST_N", str(FIRST)).replace("STEP_N", str(STEP))
+            "more(FIRST_N);"
+            "window.addEventListener('wheel', () => { clearTimeout(timer); timer = setTimeout(() => {"
+            "  gestures++; if (gestures % EVERY_N === 0) setTimeout(() => more(STEP_N), DELAY_N); }, 300); });"
+            "</script></body></html>").replace("FIRST_N", str(FIRST)).replace("STEP_N", str(STEP)) \
+        .replace("EVERY_N", str(max(1, every))).replace("DELAY_N", str(LOAD_DELAY_MS))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -86,6 +92,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/article/plain" or path.startswith("/plain/"):
             return self._send(200, f"<html><head><title>Plain</title></head><body><article><h1>Plain</h1><p>{ARTICLE}</p>"
                                    "</article></body></html>")
+        if path == "/article/cf":
+            return self._send(200, "<html><head><title>Plain with a script</title></head><body><article><h1>Plain</h1>"
+                                   f"<p>{ARTICLE}</p></article><script src=\"/cdn-cgi/challenge-platform/scripts/jsd/"
+                                   "main.js\"></script></body></html>")
         if path == "/limit":
             return self._send(429, "<html><body>Too many requests</body></html>", headers={"Retry-After": "3600"})
         if path == "/wall":
@@ -100,7 +110,8 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/login"):
             return self._send(200, "<html><head><title>Log in</title></head><body><form>log in</form></body></html>")
         if path == "/r/examplesub/new/":
-            return self._send(200, listing())
+            query = urllib.parse.parse_qs(self.path.partition("?")[2])
+            return self._send(200, listing(int((query.get("every") or ["1"])[0])))
         if path == "/more":
             return self._send(200, "{}", kind="application/json")
         return self._send(404, "<html><body>Not found</body></html>")
