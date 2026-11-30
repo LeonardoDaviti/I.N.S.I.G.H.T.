@@ -624,6 +624,32 @@ class KeptPlaces(_Tracks):
         self.assertEqual(state(), (True, True))
         self.assertNotEqual(tracks.page_inputs(self.cur, self.folder)[0], strict)
 
+    def test_the_planners_counts_leave_the_page_stamp_and_are_not_shown(self):
+        """v10.60: a plan pass rewrites mx_tracks.stats (its own counts): the page's stamp (strict and loose) stays and
+        the page does not show them; a moved placement or a new definition still moves the stamp."""
+        a, b = self.post(title="one in"), self.post(title="two in")
+        self.plan()
+        self.judge(a, verdict())
+        self.judge(b, verdict(conf=0.7))
+        self.keep()
+        self.assertTrue(tracks.get(self.cur, self.folder)["stats"].get("last"), "the planner still writes its counts")
+        before = tracks.page_inputs(self.cur, self.folder)
+        self.cur.execute("""UPDATE mx_tracks SET stats = jsonb_build_object('last', jsonb_build_object('at', now()::text),
+                                   'totals', jsonb_build_object('recent_planned', 99)) WHERE folder_id = %s""",
+                         (self.folder,))
+        self.assertEqual(tracks.page_inputs(self.cur, self.folder), before, "the counts move no part of the stamp")
+        pre = self.page()["prefilter"]
+        self.assertNotIn("last", pre)
+        self.assertNotIn("totals", pre)
+        self.assertEqual(set(pre), {"threshold", "ready", "pos", "neg", "description", "history", "probes",
+                                    "near_misses", "found_by"})
+        self.label(b, "out")                                # a placement moved
+        self.keep()
+        moved = tracks.page_inputs(self.cur, self.folder)
+        self.assertNotEqual(moved[0], before[0])
+        self.describe("Things worth 3D printing at home")   # a new definition
+        self.assertNotEqual(tracks.page_inputs(self.cur, self.folder)[0], moved[0])
+
     def test_the_workers_changes_read_the_kept_placement_the_owners_live(self):
         """A blind check's answers leave the kept placement read until the refresh places the track again once
         REFRESH_GAP old; the owner's label is read live at once (0264)."""

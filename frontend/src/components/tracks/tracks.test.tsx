@@ -38,7 +38,7 @@ const PAGE: TrackPage = {
     made_by: 'insight', created_at: null, count: 2 },
   { id: 'st2', name: 'Desk', definition: null, keys: ['desk'], locked: true, made_by: 'owner', created_at: null, count: 0 }],
   footer: { cost_usd: 0.1234, cost_per_day: 0.01, items_per_day: 1.29, tasks: 40 },
-  prefilter: { threshold: 0.55, ready: true, pos: 1, neg: 1, description: true, last: null, totals: null, history: { done: null, at: null } },
+  prefilter: { threshold: 0.55, ready: true, pos: 1, neg: 1, description: true, history: { done: null, at: null } },
 };
 
 afterEach(() => vi.restoreAllMocks());

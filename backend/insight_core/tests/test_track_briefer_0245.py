@@ -622,6 +622,39 @@ class Flow(_Briefer):
         self.assertEqual(call("GET", f"/api/markx/tracks/{f}/brief", query={"week": "soon"})[0], 400)
         self.assertEqual(call("GET", f"/api/markx/tracks/{uuid.uuid4()}/brief", query={"week": last.isoformat()})[0], 404)
 
+    def test_a_closed_issue_moves_with_what_it_reads_not_the_planners_counts(self):
+        """v10.60: a closed week's issue stays kept when the planner rewrites mx_tracks.stats or moves its history
+        scan; a placement or the track's definition changed makes it due again."""
+        f = self.track("recipes")
+        self.schema(f, "recipes")
+        now = datetime.now(timezone.utc)
+        last = TB.monday(now) - timedelta(weeks=1)
+        mid = datetime.combine(last, datetime.min.time(), tzinfo=timezone.utc) + timedelta(days=2)
+        a = self.in_track(f, "Pasta", "Lemon pasta in 20 minutes.", at=mid)
+        self.run_planner("track_things")
+        self.things(f, a, {"kind": "recipe", "fields": {"dish": v("lemon pasta", "Lemon pasta"),
+                                                       "minutes": v({"number": 20, "unit": "minutes"}, "in 20 minutes")}})
+
+        def keep():
+            with self.conn.transaction():
+                return TB.keep_issues(self.cur)["built"]
+        self.assertIn(f"{f}:{last.isoformat()}", keep())
+        self.assertEqual(TB.due(self.cur, datetime.now(timezone.utc)), [])
+        before = TB.inputs(self.cur, f, last)
+        self.cur.execute("""UPDATE mx_tracks SET stats = jsonb_build_object('last', jsonb_build_object('at', now()::text),
+                                   'totals', jsonb_build_object('recent_planned', 99)),
+                                   history_at = now(), history_id = NULL WHERE folder_id = %s""", (f,))
+        self.assertEqual(TB.inputs(self.cur, f, last), before, "the planner's counts and history scan: not read")
+        self.assertEqual(TB.due(self.cur, datetime.now(timezone.utc)), [], "still kept")
+        self.cur.execute("INSERT INTO mx_track_changes (track_id, owner) VALUES (%s, true)", (f,))   # a placement
+        self.assertNotEqual(TB.inputs(self.cur, f, last).loose, before.loose)
+        self.assertEqual([(t, w) for t, w, _s, _l in TB.due(self.cur, datetime.now(timezone.utc))], [(f, last)])
+        keep()
+        self.assertEqual(TB.due(self.cur, datetime.now(timezone.utc)), [])
+        with self.conn.transaction():                                                             # the definition
+            tracks.set_topic(self.cur, f, description=TRACKS["recipes"][0] + " Quick ones first.")
+        self.assertEqual([(t, w) for t, w, _s, _l in TB.due(self.cur, datetime.now(timezone.utc))], [(f, last)])
+
     def test_a_table_leaves_out_its_quiet_columns_and_each_row_has_one_picture(self):
         """v10.49.2 (owner 2026-11-24): a column filled in few rows ("Material cost", "Build time") is left out of the
         tables as it is of the brief (shown when filtered on); each row carries its one picture, from the post its

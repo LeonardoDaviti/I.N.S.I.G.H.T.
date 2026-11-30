@@ -1165,7 +1165,6 @@ def page(cur: Cursor, folder_id: Any, *, now: Optional[datetime] = None) -> Dict
     shown_ex = tasks.load_posts(cur, ex["in"][:20] + ex["out"][:20])
     prof = profile(cur, t, ex)
     probes = finders.probe_rows(cur, folder_id, t["version"])
-    stats = t.get("stats") or {}
     return {"track": {**base, "version": t["version"], "version_at": _iso(t["version_at"]),
                       **track_subtracks.shape(cur, t)},   # v10.42: its parent, rest, order and stack
             "subtracks": track_subtracks.listing(cur, t),
@@ -1186,8 +1185,9 @@ def page(cur: Cursor, folder_id: Any, *, now: Optional[datetime] = None) -> Dict
                        "lower_bar": track_subtopics.LOWER},
             "footer": footer(cur, folder_id, items, now=now),
             "prefilter": {"threshold": prof["threshold"], "ready": prof["vector"] is not None, "pos": prof["pos"],
-                          "neg": prof["neg"], "description": prof["description"], "last": stats.get("last"),
-                          "totals": stats.get("totals"),
+                          "neg": prof["neg"], "description": prof["description"],
+                          # v10.60: the planner's own counts (mx_tracks.stats: last, totals) are not shown: no reader
+                          # read them, and the stamp no longer follows them (each plan pass made every page stale)
                           "history": {"done": _iso(t["history_done_at"]), "at": _iso(t["history_at"])},
                           # the example posts of this version and how many items each finder found
                           "probes": sum(1 for r in probes if not r["near"]), "near_misses": sum(1 for r in probes if r["near"]),
@@ -1209,7 +1209,8 @@ def shown_page(cur: Cursor, folder_id: Any, *, now: Optional[datetime] = None) -
 # ---- the kept pages ----------------------------------------------------------------------------------------------
 # Built by the jobs process (jobs.KEPT_VIEWS "tracks") so an open does not group ~25k placements in the API (0206).
 # Sent while the strict stamp (what the owner set: topic, version, sources, sub-topics, labels, examples, placement)
-# is the same; the loose part (verdicts since, planner stats, the clock) may lag at most KEPT_LAG.
+# is the same; the loose part (verdicts since, the history scan, the clock) may lag at most KEPT_LAG. The planner's
+# own counts (mx_tracks.stats) are in neither: the page does not show them (v10.60).
 
 KEPT_LAG = timedelta(minutes=15)   # a kept track page or the suggestions are sent at most this old
 KEPT_GAP = 120.0                   # the jobs process builds the pages whose loose part moved at most this often
@@ -1223,7 +1224,7 @@ def page_inputs(cur: Cursor, folder_id: Optional[Any]) -> Tuple[List[Any], str]:
     cur.execute("""SELECT json_agg(json_build_array(t.folder_id, fo.name, fo.kind, t.description, t.excludes, t.version,
                                                     t.version_at, t.v_hash, t.v IS NOT NULL, t.parent_id, t.stack,
                                                     t.rest, t.sort) ORDER BY t.folder_id),
-                          json_agg(json_build_array(t.folder_id, md5(t.stats::text), t.history_at, t.history_id,
+                          json_agg(json_build_array(t.folder_id, t.history_at, t.history_id,
                                                     t.history_done_at) ORDER BY t.folder_id),
                           array_agg(t.folder_id::text)
                      FROM mx_tracks t JOIN folders fo ON fo.id = t.folder_id
@@ -1280,6 +1281,12 @@ def page_inputs(cur: Cursor, folder_id: Optional[Any]) -> Tuple[List[Any], str]:
     loose = cur.fetchone()
     strict.append(loose[0])   # the placements kept (above)
     return strict, json.dumps([planner, *loose], default=str, separators=(",", ":"))
+
+
+def placement_part(loose: str) -> str:
+    """`page_inputs`' loose part without the planner's (the history scan's place): what a reader of the track's
+    placement alone moves with (a week's issue, its "also" posts: track_brief.inputs)."""
+    return json.dumps(json.loads(loose)[1:], separators=(",", ":"))
 
 
 def _kept_key(folder_id: Optional[Any]) -> str:

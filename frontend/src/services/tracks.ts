@@ -127,7 +127,6 @@ export interface TrackPage {
   footer: { cost_usd: number; cost_per_day: number; items_per_day: number; tasks: number } | null;
   prefilter: {
     threshold: number; ready: boolean; pos: number; neg: number; description: boolean;
-    last: Record<string, unknown> | null; totals: Record<string, number> | null;
     history: { done: string | null; at: string | null };
     probes?: number; near_misses?: number; found_by?: Record<string, number>;
   } | null;

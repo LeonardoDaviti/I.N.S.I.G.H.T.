@@ -506,7 +506,8 @@ def _unpictured(sections: Any) -> Any:
 def inputs(cur: Any, folder_id: Any, week: date, *, now: Optional[datetime] = None, loose: Optional[str] = None) -> Any:
     """What a week's issue reads (kept_pages' stamp): the track, its schema, whether the week is closed, the week's
     reports and the things they report (their state), the merges, the week's brief answers; the loose part: the
-    track's placements (its "also" posts: tracks.page_inputs' loose part, or `loose` when read already)."""
+    track's placements (its "also" posts: tracks.placement_part of tracks.page_inputs' loose part, `loose` when read
+    already; never the planner's history scan nor its counts, v10.60)."""
     return inputs_weeks(cur, folder_id, [week], now=now, loose=loose)[week]
 
 
@@ -547,8 +548,7 @@ def inputs_weeks(cur: Any, folder_id: Any, weeks: Sequence[date], *, now: Option
                         WHERE a.track_id = %(t)s::uuid AND a.week = ANY(%(ws)s::date[])
                         GROUP BY a.week""", {"t": tid, "ws": weeks})
         asks = dict(cur.fetchall())
-    if loose is None:
-        loose = tracks.page_inputs(cur, tid)[1]
+    loose = tracks.placement_part(tracks.page_inputs(cur, tid)[1] if loose is None else loose)
     return {w: kept_pages.Inputs([tid, w.isoformat(), TT.on(), now >= bounds(w)[1], track, schema,
                                   reports.get(w, [0, None, None]), merged, asks.get(w, [0, None])], loose)
             for w in weeks}
