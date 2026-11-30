@@ -152,6 +152,23 @@ class TrackPages(_Tracks):
         self.keep()
         self.assertIn(self.b, [it["post_id"] for s in self.page()["sections"] for it in s["items"]])
 
+    def test_v1060_a_track_verdict_wants_no_decision_run_and_the_jobs_build_its_page(self):
+        """A track answer alone wants no decision run (consumers.DECIDE_SKIPS); its page is the tracks view's, built
+        by the jobs when missing, as before."""
+        self.keep()
+        self.cur.execute("UPDATE mx_jobs SET wanted_at = NULL WHERE job = 'decide'")
+        self.judge(self.b, verdict())
+        with self.conn.transaction():
+            states = jobs.state(self.cur)
+            missing = tracks.kept_missing(self.cur, NOW)
+        self.assertIsNone(states["decide"]["wanted_at"])
+        self.assertTrue(missing, "the jobs process builds it again")
+        now = datetime.now(timezone.utc)
+        states["decide"]["started_at"] = now - timedelta(minutes=1)   # within EVERY of the last run
+        self.assertEqual(jobs.due(states, now, kept_missing=["tracks"]), "tracks")
+        self.keep()
+        self.assertIn(self.b, [it["post_id"] for s in self.page()["sections"] for it in s["items"]])
+
     def test_never_sent_past_its_bound(self):
         self.keep()
         self.cur.execute("UPDATE mx_kept_pages SET until = now() - interval '1 second' WHERE page = 'track'")

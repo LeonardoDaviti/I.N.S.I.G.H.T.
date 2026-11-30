@@ -471,6 +471,90 @@ class Answers(_Api):
         self.assertIn("device-7", [w["worker"] for w in overview["worker"]["workers"]])
 
 
+class AnswersWantADecisionRunOnlyWhenOneReadsThem(_Api):
+    """v10.60: POST /answers wants a decision run only for answers a run reads (consumers.wakes_decide)."""
+
+    def wanted(self):
+        self.cur.execute("SELECT wanted_at IS NOT NULL FROM mx_jobs WHERE job = 'decide'")
+        row = self.cur.fetchone()
+        return bool(row and row[0])
+
+    def stance_task(self, n=1):
+        text = tasks.stance_input("Example Wire", "site", [
+            f"First post {n}. We simply cannot trust the vendor again after this week.",
+            f"Second post {n}. Once more the vendor promised and we cannot trust it."])
+        with self.conn.transaction():
+            return repo.add_task(self.cur, kind="stance", guide=schemas.KINDS["stance"].guide, subject_kind="source",
+                                 input=text, a=self.source)[0]
+
+    STANCE = {"patterns": [{"pattern": "distrusts the vendor", "kind": "stance", "strength": "clear",
+                            "evidence": [{"post": 1, "quote": "we simply cannot trust the vendor"},
+                                         {"post": 2, "quote": "we cannot trust it"}]}],
+              "voice": "commentator", "interest": None, "too_few": False}
+
+    def test_a_batch_of_answers_no_run_reads_wants_none(self):
+        _, body = self.answer((self.stance_task(1), self.STANCE), (self.stance_task(2), self.STANCE))
+        self.assertEqual((body["valid"], body["invalid"]), (2, []), body)
+        self.assertNotIn("answered", body, "the kinds stay inside the server")
+        self.assertFalse(self.wanted())
+
+    def test_one_answer_a_run_reads_in_the_batch_wants_one(self):
+        _, body = self.answer((self.stance_task(), self.STANCE), (self.task(), reading()))
+        self.assertEqual(body, {"stored": 2, "valid": 2, "invalid": [], "repeated": 0})
+        self.assertTrue(self.wanted())
+
+    def test_invalid_answers_want_none(self):
+        _, body = self.answer((self.task(), reading(kind="news")))
+        self.assertEqual((body["valid"], len(body["invalid"])), (0, 1))
+        self.assertFalse(self.wanted())
+
+    def test_a_repeated_valid_answer_a_run_reads_still_wants_one(self):
+        t = self.task()
+        self.answer((t, reading()))
+        self.cur.execute("UPDATE mx_jobs SET wanted_at = NULL WHERE job = 'decide'")
+        _, body = self.answer((t, reading(kind="commentary")))
+        self.assertEqual((body["valid"], body["repeated"]), (1, 1))
+        self.assertTrue(self.wanted())
+
+    def test_the_rule_by_feature(self):
+        from insight_core.markx import consumers
+        skipped = {k for k, f in consumers.CONSUMER.items() if f in consumers.DECIDE_SKIPS}
+        self.assertTrue({"track", "subtopic_place", "digest", "subtopics", "probes", "scout", "track_schema",
+                         "stance", "identity", "websearch", "source_judge", "question", "discussion"} <= skipped)
+        for kind in ("read", "read3", "reading", "entities", "cite", "alias", "collide", "rename", "stop", "check",
+                     "join", "pair", "merge", "connect", "card", "headline", "briefing", "translate", "relate",
+                     "chain", "derive", "back", "perspective", "sheet", "dispute", "embed", "embed_name",
+                     "news_sections", "news_place", "unit_types", "significance", "a kind no one names"):
+            with self.subTest(kind=kind):
+                self.assertTrue(consumers.wakes_decide(self.cur, [{"kind": kind, "id": uuid.uuid4()}]))
+        self.assertFalse(consumers.wakes_decide(self.cur, []))
+        self.assertFalse(consumers.wakes_decide(self.cur, [{"kind": "track", "id": uuid.uuid4()},
+                                                           {"kind": "discussion", "id": uuid.uuid4()}]))
+
+    def test_an_entity_briefs_things_and_same_answers_want_one_a_tracks_do_not(self):
+        """An entity is briefed as a track (entity_brief); its page is built again after each run."""
+        from insight_core.markx import consumers, track_things as TT
+        pid = self.post()
+        ids = {}
+        for subject in ("entity", "track"):
+            root = str(uuid.uuid4())
+            self.cur.execute("""INSERT INTO mx_track_schemas (track_id, version, schema, by, track_version, subject)
+                                VALUES (%s, 1, '{}'::jsonb, 'code', 1, %s)""", (root, subject))
+            self.cur.execute("""INSERT INTO mx_track_things (track_id, kind, key, schema_version)
+                                VALUES (%s, 'what_it_is', 'k', 1) RETURNING id""", (root,))
+            thing = self.cur.fetchone()[0]
+            with self.conn.transaction():
+                things = repo.add_task(self.cur, kind=TT.THINGS_KIND, guide=TT.THINGS_GUIDE, subject_kind="post_track",
+                                       input=f"things {subject}", a=pid, b=root)[0]
+                same = repo.add_task(self.cur, kind=TT.SAME_KIND, guide=TT.SAME_GUIDE, subject_kind="thing_thing",
+                                     input=f"same {subject}", a=thing, b=thing)[0]
+            ids[subject] = (things, same)
+        for subject, want in (("entity", True), ("track", False)):
+            for kind, tid in zip((TT.THINGS_KIND, TT.SAME_KIND), ids[subject]):
+                with self.subTest(subject=subject, kind=kind):
+                    self.assertEqual(consumers.wakes_decide(self.cur, [{"kind": kind, "id": tid}]), want)
+
+
 class GuidesAndInputs(_Api):
     def test_the_guides_are_loaded_by_sha256_and_never_edited(self):
         got = repo.guides(self.cur)

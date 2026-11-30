@@ -261,9 +261,11 @@ class Answers(BaseModel):
 
 
 def store_answers(cur, *, executor: str, model: str, answers: List[Answer]) -> Dict[str, Any]:
-    """Check and store each answer (one call each, valid or not); close, re-open or fail its task."""
+    """Check and store each answer (one call each, valid or not); close, re-open or fail its task. `answered`: the
+    {kind, id} of each valid answer's task (what POST /answers asks `consumers.wakes_decide`; not sent back)."""
     stored = valid = repeated = 0
     invalid: List[Dict[str, Any]] = []
+    answered: List[Dict[str, Any]] = []
     for a in answers:
         task_id = _uuid(a.task_id)
         task = repo.get_task(cur, task_id) if task_id else None
@@ -280,6 +282,7 @@ def store_answers(cur, *, executor: str, model: str, answers: List[Answer]) -> D
         stored += 1
         if error is None:
             valid += 1
+            answered.append({"kind": task["kind"], "id": task_id})
             if repo.answer_task(cur, task_id):
                 tasks.record(cur, task, call_id, answer)
             else:
@@ -288,7 +291,7 @@ def store_answers(cur, *, executor: str, model: str, answers: List[Answer]) -> D
             invalid.append({"task_id": str(task_id), "error": error})
             if repo.fail_attempt(cur, task_id, error, repo.max_attempts(task["kind"])) is None:
                 repeated += 1
-    return {"stored": stored, "valid": valid, "invalid": invalid, "repeated": repeated}
+    return {"stored": stored, "valid": valid, "invalid": invalid, "repeated": repeated, "answered": answered}
 
 
 @router.post("/answers", dependencies=[Depends(_worker_auth)])
@@ -301,8 +304,10 @@ def post_answers(body: Answers):
     _contact(worker)
     with transaction() as cur:
         result = store_answers(cur, executor=body.executor, model=body.model.strip(), answers=body.answers)
-        if result["valid"]:
-            jobs.want(cur, "decide")   # insight-ingestion decides (markx/jobs.py); never in the request
+        # a decision run only for answers it reads (consumers.DECIDE_SKIPS: a track verdict alone wanted a 3-5 minute,
+        # ~600 MB run that changed nothing); insight-ingestion decides (markx/jobs.py), never in the request
+        if consumers.wakes_decide(cur, result.pop("answered")):
+            jobs.want(cur, "decide")
     return result
 
 

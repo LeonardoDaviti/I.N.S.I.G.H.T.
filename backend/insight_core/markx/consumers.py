@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from psycopg import Cursor
 
@@ -126,6 +126,38 @@ def set_on(cur: Cursor, feature: str, on: bool) -> Dict[str, Any]:
                         WHERE kind = ANY(%s) AND status = 'failed' AND last_error = %s""", (kinds, NOT_ASKED))
         return {"feature": feature, "on": True, "reopened": cur.rowcount}
     return {"feature": feature, "on": False, "closed": sum(close_off(cur).values())}
+
+
+# The features whose answers no decision run reads (POST /answers wants a run only for the others, `wakes_decide`).
+# Checked 2026-12-01 against decide.run and every stage it runs (incremental.KINDS, back, headlines, news, news_sections,
+# significance, entity_stage, graph, surges, perspectives, briefing, story_window, candidates): none names their kinds
+# or reads the rows their answers write (tasks.record: mx_track_*, mx_scout_*, mx_research_*, mx_source_judgements;
+# the discussion, question and stance answers are read from their calls by their own pages). Their pages are kept by
+# their own jobs (the tracks kept view and its placements, the discussions pass, the stories job's scouts and research
+# runs) or built when asked, never by a decision run. Any other feature, and a kind CONSUMER does not name, wants one.
+DECIDE_SKIPS = frozenset({"tracks", "sources", "questions", "discussions"})
+
+
+def wakes_decide(cur: Cursor, answered: Iterable[Dict[str, Any]]) -> bool:
+    """Whether a batch's valid answers (their tasks: kind, id) want a decision run: any of a kind whose feature a run
+    reads (not in `DECIDE_SKIPS`), or a track_things / track_same answer of an entity's brief (entity_brief: an entity
+    is briefed as a track; the most opened entity pages, the ones briefed, are built again after each run). One indexed
+    read, only when the batch holds such an answer and nothing else that wants a run."""
+    answered = list(answered)
+    if any(feature_of(t["kind"]) not in DECIDE_SKIPS for t in answered):
+        return True
+    from insight_core.markx import entity_brief, track_things as TT
+    briefs = [str(t["id"]) for t in answered if t["kind"] in (TT.THINGS_KIND, TT.SAME_KIND)]
+    if not briefs:
+        return False
+    # a things task's `b` is its track (an entity's root for a brief); a same task's `a` is one of its two rows
+    cur.execute("""SELECT EXISTS (SELECT 1 FROM mx_tasks t
+                                    LEFT JOIN mx_track_things x ON t.kind = %(same)s AND x.id = t.a
+                                    JOIN mx_track_schemas s
+                                      ON s.track_id = CASE WHEN t.kind = %(same)s THEN x.track_id ELSE t.b END
+                                   WHERE t.id = ANY(%(ids)s::uuid[]) AND s.subject = %(subject)s)""",
+                {"same": TT.SAME_KIND, "ids": briefs, "subject": entity_brief.SUBJECT})
+    return bool(cur.fetchone()[0])
 
 
 def born_closed(cur: Cursor, kind: str) -> Optional[Tuple[str, str]]:
