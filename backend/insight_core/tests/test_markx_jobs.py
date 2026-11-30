@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -879,6 +880,141 @@ class PlanningInTheBackground(_Api):
         self.assertEqual(jobs.due(_states(), T0), "decide")              # without plan_every: as before
         s = _states(plan={"started_at": None}, candidates={"stage": "finding"})
         self.assertNotEqual(jobs.due(s, T0, plan_every=300), "plan")    # never beside the candidate finder
+
+
+class TheSweepInTheLane(_Api):
+    """v10.60 (0287): a swept general planner that added fewer than SWEEP_MIN rests SWEEP_REST_SECONDS; one at the bar
+    runs every pass; a window change plans at once; the fresh planners run every pass; a resting embed planner still
+    plans its recent posts."""
+
+    def setUp(self):
+        super().setUp()
+        jobs.SWEEP_REST_SECONDS = 1800.0   # the base turns it off; restored by its cleanup
+        jobs.PLAN_REST_SECONDS = 60.0
+        from insight_core.markx import tasks
+        with self.conn.transaction():
+            for kind in tasks.WINDOWED:     # the window is planned already: each pass is a general one
+                tasks.note_planned(self.cur, kind, tasks.reading_window(self.cur))
+
+    def lanes(self, n, planners, fresh=None):
+        from insight_core.markx import tasks
+        with mock.patch.dict(tasks.PLANNERS, planners), \
+                mock.patch.dict(tasks.FRESH_PLANNERS, fresh or {}, clear=True):
+            for _ in range(n):
+                self.lane()
+
+    def test_a_swept_planner_under_the_bar_rests_half_an_hour(self):
+        read = mock.Mock(return_value=jobs.SWEEP_MIN - 1)
+        self.lanes(3, {"read": read})
+        self.assertEqual(read.call_count, 1)
+        self.assertGreater(jobs._PLAN_REST["read"] - time.monotonic(), jobs.SWEEP_REST_SECONDS - 60)
+        jobs._PLAN_REST["read"] = 0.0                                    # its half hour is over
+        self.lanes(1, {"read": read})
+        self.assertEqual(read.call_count, 2)
+
+    def test_a_swept_planner_at_the_bar_runs_every_pass(self):
+        read = mock.Mock(return_value=jobs.SWEEP_MIN)
+        self.lanes(3, {"read": read})
+        self.assertEqual(read.call_count, 3)
+        self.assertNotIn("read", jobs._PLAN_REST)
+
+    def test_a_window_change_plans_at_once_while_it_rests(self):
+        from insight_core.markx import tasks
+        read = mock.Mock(return_value=0)
+        self.lanes(2, {"read": read})
+        self.assertEqual(read.call_count, 1)                             # resting
+        with self.conn.transaction():
+            tasks.set_reading_window(self.cur, 120)
+        self.lanes(1, {"read": read})
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(read.call_args.kwargs, {"days": 120})
+
+    def test_the_fresh_planners_run_every_pass(self):
+        read, fresh = mock.Mock(return_value=0), mock.Mock(return_value=0)
+        self.lanes(4, {"read": read}, {"read": fresh})
+        self.assertEqual((read.call_count, fresh.call_count), (1, 4))
+
+    def test_a_resting_embed_planner_plans_its_recent_posts_every_pass(self):
+        from insight_core.markx import tasks
+        embed = mock.Mock(return_value=1)                                # a new post a pass: under the bar
+        self.lanes(3, {"embed": embed})
+        self.assertEqual([c.kwargs for c in embed.call_args_list],
+                         [{}, {"days": tasks.FRESH_DATED_DAYS}, {"days": tasks.FRESH_DATED_DAYS}])
+        with self.conn.transaction():                                     # never wider than the owner's window
+            tasks.set_reading_window(self.cur, 3)
+            tasks.note_planned(self.cur, "embed", 3)
+        self.lanes(1, {"embed": embed})
+        self.assertEqual(embed.call_args.kwargs, {"days": 3})
+
+    def test_an_unswept_kind_keeps_its_minute(self):
+        idle, busy = mock.Mock(return_value=0), mock.Mock(return_value=1)
+        self.lanes(2, {"embed_name": idle, "translate": busy})
+        self.assertEqual((idle.call_count, busy.call_count), (1, 2))   # a new item a pass: never rests
+        self.assertLess(jobs._PLAN_REST["embed_name"] - time.monotonic(), 61)
+
+
+class TheSweepInThePlanJob(_Api):
+    """v10.60 (0287): the plan job's swept kinds (check, relate; digest at 0) rest SWEEP_REST_SECONDS, kept in the
+    job's mx_jobs record (each run is a process of its own); the kinds a new post waits on never rest."""
+
+    def setUp(self):
+        super().setUp()
+        jobs.SWEEP_REST_SECONDS = 1800.0
+
+    def plan(self, at, planners):
+        from insight_core.markx import tasks
+        with mock.patch.object(tasks, "checks_in_background", lambda cur, now=None: True), \
+                mock.patch.object(tasks, "background_inputs", lambda cur, kind, now: ((), None)), \
+                mock.patch.dict(tasks.PLANNERS, planners):   # markx/unchanged.py's skip aside: always run
+            jobs.Jobs(db_url(), clock=lambda: at).plan()   # a new Jobs a run: nothing kept in memory
+        return jobs.state(self.cur)["plan"]["last"]["kinds"]
+
+    def test_the_rest_survives_across_runs_in_the_record(self):
+        from insight_core.markx import tasks
+        planners = {k: mock.Mock(return_value=1) for k in tasks.BACKGROUND_PLANNED}
+        got = self.plan(T0, planners)
+        self.assertEqual({k for k, v in got.items() if "rest_until" in v}, {"check", "relate"})
+        self.assertEqual(got["check"]["rest_until"], (T0 + timedelta(seconds=1800)).isoformat())
+        for minutes in (5, 25):                                          # resting, the rest carried from run to run
+            got = self.plan(T0 + timedelta(minutes=minutes), planners)
+            self.assertEqual(got["check"], {"resting": True, "rest_until": (T0 + timedelta(seconds=1800)).isoformat()})
+            self.assertTrue(got["relate"]["resting"])
+        self.assertEqual((planners["check"].call_count, planners["relate"].call_count, planners["track"].call_count),
+                         (1, 1, 3))
+        got = self.plan(T0 + timedelta(minutes=31), planners)            # its half hour is over
+        self.assertEqual(got["check"]["added"], 1)
+        self.assertEqual(planners["check"].call_count, 2)
+        self.assertTrue(jobs.state(self.cur)["plan"]["last"]["ok"])
+
+    def test_a_kind_at_the_bar_runs_every_run(self):
+        from insight_core.markx import tasks
+        planners = {k: mock.Mock(return_value=jobs.SWEEP_MIN) for k in tasks.BACKGROUND_PLANNED}
+        for minutes in (0, 5):
+            self.plan(T0 + timedelta(minutes=minutes), planners)
+        self.assertEqual({k: m.call_count for k, m in planners.items()}, {k: 2 for k in tasks.BACKGROUND_PLANNED})
+
+    def test_the_digest_rests_only_after_adding_nothing(self):
+        from insight_core.markx import tasks
+        planners = {k: mock.Mock(return_value=1) for k in tasks.BACKGROUND_PLANNED}
+        self.plan(T0, planners)
+        self.plan(T0 + timedelta(minutes=5), planners)
+        self.assertEqual(planners["digest"].call_count, 2)
+        planners["digest"].return_value = 0
+        self.plan(T0 + timedelta(minutes=10), planners)
+        self.plan(T0 + timedelta(minutes=15), planners)
+        self.assertEqual(planners["digest"].call_count, 3)
+
+    def test_the_kinds_a_new_post_waits_on_never_rest(self):
+        from insight_core.markx import tasks
+        never = ("cite", "track", "track_things", "track_same", "stop", "chain", "derive")
+        self.assertEqual(set(tasks.BACKGROUND_PLANNED) - {"check", "relate", "digest"}, set(never))
+        self.assertFalse(set(never) & set(jobs.SWEPT + jobs.SWEPT_AT_ZERO))
+        planners = {k: mock.Mock(return_value=0) for k in tasks.BACKGROUND_PLANNED}
+        for minutes in (0, 5, 10):
+            got = self.plan(T0 + timedelta(minutes=minutes), planners)
+        self.assertEqual({k: planners[k].call_count for k in never}, {k: 3 for k in never})
+        self.assertFalse(any("rest_until" in got[k] for k in never))
+        self.assertEqual([planners[k].call_count for k in ("check", "relate", "digest")], [1, 1, 1])
 
 
 class AKilledEntitiesStage(_Api):

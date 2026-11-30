@@ -48,7 +48,8 @@ JOBS = ("candidates", "decide", "plan", "news", "tracks", "unread", "main_source
 # The lane (v10.47, 0279 B2): the planners a worker's lease ran, run here instead, beside the jobs (its own thread,
 # never waiting on a job's process), so a lease only leases. Every LANE_EVERY seconds: the fresh lane's planners, then
 # each lease-planned kind whose queue holds fewer than LANE_LOW (or whose reading window changed); a planner that
-# added nothing rests PLAN_REST_SECONDS. A new post's first question waits at most about LANE_EVERY.
+# added nothing rests PLAN_REST_SECONDS, a swept one longer (the sweep, below). A new post's first question waits at
+# most about LANE_EVERY.
 LANE_EVERY = 30.0
 LANE_LOW = 500                   # tasks.PLAN_LIMIT: a planner's page waits ahead of the worker
 PLAN_REST_SECONDS = 60.0
@@ -56,6 +57,26 @@ PLAN_REST_SECONDS = 60.0
 # run's uncommitted rows until the run ends
 PLANNED_BY_RUNS = ("relate", "back")
 _PLAN_REST: Dict[str, float] = {}   # kind -> monotonic time its planner rests until (this process's lane)
+# The sweep (v10.60, 0287): a general planner reads every post of the reading window (every post on production) to find
+# the few that a new guide, a changed text, a retry or a backfill left, while a new post's questions come from another
+# path. A swept kind whose pass added fewer than SWEEP_MIN rests SWEEP_REST_SECONDS (the lane: _PLAN_REST; the plan job,
+# a process a pass: `rest_until` in its mx_jobs record); one that added SWEEP_MIN or more (a backfill after a new guide)
+# runs every pass. A reading-window change still plans at once. Per kind, traced in the code (v10.60):
+#   SWEPT  read, entities, read3, reading: the fresh lane (tasks.FRESH_PLANNERS) plans a new post's every pass;
+#          embed: no fresh planner: while it rests, every lane pass runs it over the last tasks.FRESH_DATED_DAYS
+#            (SWEEP_RECENT; the fresh lane's posts are within them), measured on the copy 13 ms against 470 ms;
+#          check: the decision run asks a story member's check itself (decide.Run.verdict), over the same story window;
+#          relate: the decision run's graph stage plans it (PLANNED_BY_RUNS).
+#   SWEPT_AT_ZERO  digest: rests only after adding nothing; each subject's digest or brief is asked at most every 12 h
+#          (track_subtopics.DIGEST_EVERY, track_brief.BRIEF_EVERY), so a newly due one waits up to SWEEP_REST more.
+#   never swept (a new post waits on them, no other path): cite (a new cue post's cite), track (a new post's track
+#          verdict), track_things, track_same, stop, chain, derive; every other lane kind keeps PLAN_REST_SECONDS
+#          after adding nothing.
+SWEEP_MIN = 10
+SWEEP_REST_SECONDS = 1800.0
+SWEPT = ("read", "entities", "read3", "reading", "embed", "check", "relate")
+SWEPT_AT_ZERO = ("digest",)
+SWEEP_RECENT = ("embed",)
 DISCUSSIONS_EVERY = 600.0        # the discussions pass (markx/discussions.run): its planner and due fetches, this often
 STORIES_GAP = 120.0              # a rebuild's next slice starts this long after the last ended
 ORIGINALS_GAP = 1800.0           # the originals follow a wanted story run at most this often
@@ -191,6 +212,28 @@ def note_posts(cur: Any, post_ids: Iterable[str]) -> int:
                    ON CONFLICT (post_id) DO UPDATE SET noted_at = now()""", (ids,))
     want(cur, "candidates")
     return len(ids)
+
+
+def sweep_rest(kind: str, added: int) -> float:
+    """The seconds the general planner of `kind` rests after a pass that added `added` (the sweep): SWEEP_REST_SECONDS
+    for a SWEPT kind under SWEEP_MIN or a SWEPT_AT_ZERO one at 0; else 0 (the lane's PLAN_REST_SECONDS aside)."""
+    if kind in SWEPT and added < SWEEP_MIN or kind in SWEPT_AT_ZERO and not added:
+        return SWEEP_REST_SECONDS
+    return 0.0
+
+
+def _rest_until(kind_last: Any) -> Optional[datetime]:
+    """A kind's `rest_until` in the plan job's last record, or None (none, or not a time)."""
+    text = kind_last.get("rest_until") if isinstance(kind_last, dict) else None
+    try:
+        return datetime.fromisoformat(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+
+
+def _recent_days(setting: Optional[int], recent: int) -> int:
+    """A resting SWEEP_RECENT planner's window: the last `recent` days, never wider than the owner's reading window."""
+    return recent if setting is None else min(setting, recent)
 
 
 def state(cur: Any) -> Dict[str, Dict[str, Any]]:
@@ -488,16 +531,19 @@ class Jobs:
 
     def plan(self) -> Dict[str, Any]:
         t0 = time.monotonic()
+        # each kind's rest (the sweep) is in the last run's record: a pass is a process of its own
+        previous = (self.last("plan").get("last") or {}).get("kinds") or {}
         self._begin("plan", "planning")
-        out = self.plan_background()
+        out = self.plan_background(previous)
         self._finish("plan", {"ok": not any("error" in v for v in out.values()),
                               "seconds": round(time.monotonic() - t0, 1), "kinds": out})
         return out
 
-    def plan_background(self) -> Dict[str, Any]:
+    def plan_background(self, previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """The kinds planned in the background (tasks.BACKGROUND_PLANNED), each in its own transaction, outside the
-        decision run so they are planned even while it fails. Never raises: {kind: {added, seconds} | {planned: "by
-        the lease"} | {unchanged} | {error}}."""
+        decision run so they are planned even while it fails. `previous`: the last plan run's kinds; a kind whose
+        `rest_until` (the sweep, `sweep_rest`) is ahead rests. Never raises: {kind: {added, seconds[, rest_until]} |
+        {planned: "by the lane"} | {resting, rest_until} | {unchanged} | {error}}."""
         from insight_core.markx import tasks, unchanged
         out: Dict[str, Any] = {}
         for kind in tasks.BACKGROUND_PLANNED:
@@ -506,6 +552,10 @@ class Jobs:
                 with self._tx() as cur:
                     if not tasks.planned_in_background(cur, kind, self.clock()):
                         out[kind] = {"planned": "by the lane"}
+                        continue
+                    until = _rest_until((previous or {}).get(kind))
+                    if until is not None and until > self.clock():
+                        out[kind] = {"resting": True, "rest_until": until.isoformat()}   # carried to the next run
                         continue
                     # skipped while what it reads is as it was at its last pass that planned nothing
                     added = unchanged.run(cur, "plan:" + kind, *tasks.background_inputs(cur, kind, self.clock()),
@@ -520,6 +570,9 @@ class Jobs:
                 continue
             log.info("Mark X jobs: %d %s tasks planned in %.1f s", added, kind, seconds)
             out[kind] = {"added": added, "seconds": seconds}
+            rest = sweep_rest(kind, added)
+            if rest:
+                out[kind]["rest_until"] = (self.clock() + timedelta(seconds=rest)).isoformat()
         out["track_places"] = self._keep_track_places()
         try:   # the open tasks of the kinds no feature reads, closed (kept, with the reason)
             from insight_core.markx import consumers
@@ -581,8 +634,13 @@ class Jobs:
                     with self._planning(out, kind) as cur:
                         n = tasks.PLANNERS[kind](cur)
                         add(kind, n)
-                        if not n:   # it found nothing: it rests
-                            _PLAN_REST[kind] = time.monotonic() + PLAN_REST_SECONDS
+                        # swept and under SWEEP_MIN: it rests SWEEP_REST_SECONDS; else, if it found nothing, a minute
+                        rest = sweep_rest(kind, n) or (0.0 if n else PLAN_REST_SECONDS)
+                        if rest:
+                            _PLAN_REST[kind] = time.monotonic() + rest
+                elif waiting.get(kind, 0) < LANE_LOW and kind in SWEEP_RECENT:   # resting: its recent posts still
+                    with self._planning(out, kind) as cur:
+                        add(kind, tasks.PLANNERS[kind](cur, days=_recent_days(setting, tasks.FRESH_DATED_DAYS)))
         except Exception as exc:  # noqa: BLE001 - the next pass tries again
             log.exception("Mark X lane: the pass failed")
             out["error"] = failure_text(exc, 300)

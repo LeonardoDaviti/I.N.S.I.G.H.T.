@@ -118,6 +118,8 @@ class _Api(unittest.TestCase):
         jobs._PLAN_REST.clear()                                  # no planner rests across tests,
         self.addCleanup(setattr, jobs, "PLAN_REST_SECONDS", jobs.PLAN_REST_SECONDS)
         jobs.PLAN_REST_SECONDS = 0.0                             # nor within one unless it asks (PlannersRest)
+        self.addCleanup(setattr, jobs, "SWEEP_REST_SECONDS", jobs.SWEEP_REST_SECONDS)
+        jobs.SWEEP_REST_SECONDS = 0.0                            # the sweep's neither (TheSweep, test_markx_jobs)
         if not self.plan:
             self.addCleanup(setattr, tasks, "PLANNERS", tasks.PLANNERS)
             tasks.PLANNERS = {}
