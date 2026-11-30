@@ -3,8 +3,9 @@ or a forum thread's own replies (v10.47), fetched
 while young, read once by Haiku for what it adds beyond the post, shown folded on the post page.
 
 Which threads: a post with a thread (ingestion/discussions.post_thread) that a reader opened (`want`, from the post
-page's request: one insert), or that sits in the newest News run's rows or a track while young (`plan`, the jobs
-pass). When: at once when wanted, then FETCH_AFTER the thread began (2 h, 12 h, 48 h), then never (`next_fetch`). The
+page's request: one insert), or that sits in the newest News run's rows or a track while young, or is any young post
+with a Hacker News thread (owner 2026-11-29: every HN discussion by default) (`plan`, the jobs pass). When: at once
+when wanted, then FETCH_AFTER the thread began (2 h, 12 h, 48 h), then never (`next_fetch`). The
 fetching is the jobs process's (`run`, Jobs.discussions), never the API's, paced per request host (HostLimiter over
 ingestion/discussions.FLOORS) and at most PASS_THREADS threads a pass. A fetch keeps at most CAP comments
 (discussion_comments, never deleted) and the links they give (discussion_links).
@@ -39,6 +40,7 @@ POST_CHARS = 2000             # the post's text the question shows
 INPUT_CHARS = 60000           # the question's comments, at most (the rest are not shown)
 FAIL_STOP = 3                 # a thread failing this often in a row is not fetched again
 ASKED = -1                    # a reader's thread is leased before the planned ones (0)
+HN_PATTERN = r"news\.ycombinator\.com/item"
 PATTERN = r"(news\.ycombinator\.com/item|lobste\.rs/s/|reddit\.com/r/[^/]+/comments/)"   # a cheap SQL pre-filter
                                                                                    # (forums: metadata)
 
@@ -102,10 +104,11 @@ def _young(cur: Cursor, sql: str, args: Sequence[Any]) -> List[Tuple[str, D.Thre
 
 
 def plan(cur: Cursor, now: datetime) -> Dict[str, int]:
-    """The young posts in the newest News run's rows and in tracks get their thread wanted (inserted once)."""
+    """The young posts in the newest News run's rows and in tracks, then every other young post with a Hacker News
+    thread, get their thread wanted (inserted once; the first that wants it names it)."""
     from insight_core.markx import news, pairing
     since = now - timedelta(hours=PLAN_HOURS)
-    got = {"news": 0, "track": 0}
+    got = {"news": 0, "track": 0, "hn": 0}
     young = f"""AND {pairing.ordinary_date('p')} >= %s
                 AND (p.metadata->>'comments_url' ~ %s OR p.url ~ %s OR p.metadata ? 'forum')
                 AND NOT EXISTS (SELECT 1 FROM discussion_threads d WHERE d.post_id = p.id)"""
@@ -118,6 +121,11 @@ def plan(cur: Cursor, now: datetime) -> Dict[str, int]:
     got["track"] = _insert(cur, _young(cur, f"""SELECT DISTINCT p.id, p.url, p.metadata
           FROM mx_track_places tp JOIN posts p ON p.id = tp.post_id
          WHERE tp.place = 'track' {young}""", (since, PATTERN, PATTERN)), "track", now)
+    # fetched_at bounds the scan by its index: a post young by its own date was fetched since (posts_fetched_at_idx)
+    hn = [(pid, t) for pid, t in _young(cur, f"""SELECT p.id, p.url, p.metadata FROM posts p
+         WHERE p.fetched_at >= %s AND (p.metadata->>'comments_url' ~ %s OR p.url ~ %s) {young}""",
+                                        (since, HN_PATTERN, HN_PATTERN, since, PATTERN, PATTERN)) if t.host == D.HN.key]
+    got["hn"] = _insert(cur, hn, "hn", now)
     return got
 
 

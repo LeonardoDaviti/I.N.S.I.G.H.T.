@@ -239,7 +239,7 @@ class Pass(_Api):
         answers = {"https://hn.algolia.com/api/v1/items/700": tree,
                    "https://hacker-news.firebaseio.com/v0/item/700.json": order}
         out, _ = self.run_pass(now, answers=answers)
-        self.assertEqual((out["planned"], out["fetched"]), ({"news": 1, "track": 0}, 1))
+        self.assertEqual((out["planned"], out["fetched"]), ({"news": 1, "track": 0, "hn": 0}, 1))
         self.cur.execute("SELECT post_id::text, wanted_by, next_at FROM discussion_threads")
         rows = self.cur.fetchall()
         self.assertEqual([(r[0], r[1]) for r in rows], [(young, "news")])
@@ -251,6 +251,19 @@ class Pass(_Api):
         self.cur.execute("SELECT count(*), count(*) FILTER (WHERE seen_at = %s) FROM discussion_comments",
                          (now + timedelta(hours=2),))
         self.assertEqual(self.cur.fetchone(), (13, 9))
+
+    def test_every_young_hn_post_is_planned_not_only_news_and_tracks(self):
+        now = datetime.now(timezone.utc)
+        young, old = self.hn_post("710", at=now - timedelta(hours=3)), self.hn_post("711", at=now - timedelta(days=5))
+        lob = self.post()                                                       # a Lobsters thread: not by this rule
+        self.cur.execute("UPDATE posts SET url = 'https://lobste.rs/s/abcd12/x' WHERE id = %s", (lob,))
+        with self.conn.transaction():
+            got = MD.plan(self.cur, now)
+        self.assertEqual(got, {"news": 0, "track": 0, "hn": 1})
+        self.cur.execute("SELECT post_id::text, wanted_by FROM discussion_threads")
+        self.assertEqual(self.cur.fetchall(), [(young, "hn")])
+        with self.conn.transaction():
+            self.assertEqual(MD.plan(self.cur, now)["hn"], 0)                  # wanted once
 
     def test_a_failing_thread_stops_after_three(self):
         pid = self.hn_post("702")
