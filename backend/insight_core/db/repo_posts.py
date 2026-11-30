@@ -1118,10 +1118,15 @@ class PostsRepository:
                      "date": None, "media_urls": row[4] or [], "categories": row[5] or [],
                      "metadata": row[6] or {}} for row in cur.fetchall()]
 
-    def full_text_candidates(self, cur: Cursor, *, short_chars: int, source_id: Optional[str] = None,
-                             retry: bool = False, limit: Optional[int] = None,
-                             rule: Optional[int] = None, outcomes: Sequence[str] = (),
-                             skip_hosts: Sequence[str] = (), last_outcomes: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    def full_text_candidates(self, cur: Cursor, **which: Any) -> List[Dict[str, Any]]:
+        """Every one of full_text_candidate_batches' posts, as one list."""
+        return [post for posts in self.full_text_candidate_batches(cur, **which) for post in posts]
+
+    def full_text_candidate_batches(self, cur: Cursor, *, short_chars: int, source_id: Optional[str] = None,
+                                    retry: bool = False, limit: Optional[int] = None,
+                                    rule: Optional[int] = None, outcomes: Sequence[str] = (),
+                                    skip_hosts: Sequence[str] = (), last_outcomes: Sequence[str] = (),
+                                    batch: Optional[int] = None) -> Iterator[List[Dict[str, Any]]]:
         """Stored posts shorter than short_chars, or a paid teaser, never read from their page, newest first, each
         with its source. retry includes those a repair already tried.
 
@@ -1130,7 +1135,10 @@ class PostsRepository:
         under `skip_hosts`.
 
         With `last_outcomes` (the browser repair, 0293): instead, posts never read in full, no paid teaser, no
-        citation, whose last page read ended in one of them, none at or under `skip_hosts`."""
+        citation, whose last page read ended in one of them, none at or under `skip_hosts`.
+
+        Yields them `batch` at a time, in the same order (all at once without `batch`): on a server-side cursor
+        (conn.cursor(name=...)) the caller holds one batch of rows at a time, not every candidate."""
         if last_outcomes:
             hosts = "|".join(re.escape(host) for host in skip_hosts) or r"no-host\.invalid"
             cur.execute(
@@ -1190,15 +1198,21 @@ class PostsRepository:
                 """,
                 {"short": short_chars, "retry": retry, "source_id": source_id, "limit": limit},
             )
-        return [
-            {
-                "id": str(row[0]), "url": row[1], "title": row[2], "content": row[3],
-                "content_html": row[4], "metadata": row[5] or {},
-                "source": {"id": str(row[6]), "platform": row[7], "handle_or_url": row[8],
-                           "settings": row[9] or {}},
-            }
-            for row in cur.fetchall()
-        ]
+        while True:
+            rows = cur.fetchall() if batch is None else cur.fetchmany(batch)
+            if not rows:
+                return
+            yield [
+                {
+                    "id": str(row[0]), "url": row[1], "title": row[2], "content": row[3],
+                    "content_html": row[4], "metadata": row[5] or {},
+                    "source": {"id": str(row[6]), "platform": row[7], "handle_or_url": row[8],
+                               "settings": row[9] or {}},
+                }
+                for row in rows
+            ]
+            if batch is None:
+                return
 
     def save_full_text(self, cur: Cursor, post_id: str, post: Dict[str, Any]) -> None:
         """Store the full body of a stored post; metadata is merged, never replaced. An undated post takes the page's

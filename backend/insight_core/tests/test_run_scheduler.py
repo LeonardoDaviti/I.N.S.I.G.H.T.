@@ -181,5 +181,70 @@ class DailyWorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ops.retain_days, 30)
 
 
+class StartupRepairsTests(unittest.TestCase):
+    """v10.60: the start's repairs one after another (their memory added up when they ran in threads at once), each
+    failure its own."""
+
+    def run_repairs(self, jobs):
+        from insight_core.scripts import run_scheduler
+        with mock.patch.object(run_scheduler, "setup_logging"):
+            run_scheduler.startup_repairs("postgresql://nowhere/none", jobs)
+
+    def test_the_six_repairs_in_order(self):
+        from insight_core.scripts import repair_0135, repair_0137, repair_full_text, rerun_archives_0143
+        from insight_core.scripts import repair_normalized_urls, run_scheduler
+        from insight_core.services import data_repairs
+        self.assertEqual(run_scheduler.startup_repairs_jobs(), (
+            data_repairs.run_safely, repair_normalized_urls.repair_safely, repair_0135.repair_safely,
+            repair_0137.repair_safely, rerun_archives_0143.rerun_safely, repair_full_text.repair_safely))
+        ran = []
+        names = ("run_safely", "repair_safely", "repair_safely", "repair_safely", "rerun_safely", "repair_safely")
+        fakes = [mock.Mock(side_effect=lambda url, n=n: ran.append((n, url)), __qualname__=name)
+                 for n, name in enumerate(names)]
+        with mock.patch.object(run_scheduler, "startup_repairs_jobs", return_value=tuple(fakes)):
+            self.run_repairs(None)
+        self.assertEqual(ran, [(n, "postgresql://nowhere/none") for n in range(6)])
+
+    def test_one_raising_does_not_stop_the_others(self):
+        ran = []
+
+        def ok(name):
+            return lambda url: ran.append(name)
+
+        def boom(url):
+            ran.append("boom")
+            raise RuntimeError("no database")
+
+        def exits(url):
+            ran.append("exits")
+            raise SystemExit(2)
+
+        with self.assertLogs("run_scheduler", level="ERROR") as logs:
+            self.run_repairs([ok("a"), boom, ok("b"), exits, ok("c")])
+        self.assertEqual(ran, ["a", "boom", "b", "exits", "c"])
+        self.assertEqual(len(logs.records), 2)
+
+    def test_nothing_runs_at_once(self):
+        import threading
+        import time
+
+        running, most, threads, lock = [0], [0], set(), threading.Lock()
+
+        def job(url):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            threads.add(threading.get_ident())
+            time.sleep(0.02)
+            with lock:
+                running[0] -= 1
+
+        before = threading.active_count()
+        self.run_repairs([job] * 6)
+        self.assertEqual(most[0], 1)
+        self.assertEqual(threads, {threading.get_ident()})   # in the calling thread: no thread of its own
+        self.assertEqual(threading.active_count(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

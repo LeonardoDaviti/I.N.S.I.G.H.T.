@@ -65,6 +65,7 @@ SITE_CONCURRENCY = 4
 BROWSER_SITE_CONCURRENCY = 1     # --browser: one site at a time; the browser service paces each site itself
 BROWSER_OUTCOMES = ("needs_script", "http:403")
 STOP_AFTER_FAILURES = 3
+CANDIDATE_BATCH = 500            # candidates planned a batch at a time; only the posts to read are kept
 
 Item = Tuple[Dict[str, Any], Any]  # (candidate post, its source kind)
 
@@ -116,15 +117,24 @@ class Repair:
             return await asyncio.to_thread(self._decode_entities, dry_run, source_id)
         if browser and browser_mod.configured() is None:
             return {"error": "The browser service is not configured (INSIGHT_BROWSER_URL): nothing to read through it."}
-        with db.connection(self.db_url) as conn, conn.cursor() as cur:
-            posts = self.posts.full_text_candidates(
-                cur, short_chars=full_text.SHORT_BODY_CHARS, source_id=source_id, retry=retry, limit=limit,
-                rule=full_text.FULL_TEXT_RULE if rule else None, outcomes=full_text.READ_AGAIN_OUTCOMES,
-                skip_hosts=sorted(full_text.NOT_ARTICLE_HOSTS) if (rule or browser) else (),
-                last_outcomes=BROWSER_OUTCOMES if browser else ())
-        sites, skipped = plan(posts, self.registry, rule=rule or browser)
+        # the candidates a batch at a time through a server-side cursor, only the posts to read kept: most are
+        # skipped (another kind, no teaser) and never marked, so a start would otherwise hold them all (v10.60)
+        sites: Dict[str, List[Item]] = {}
+        skipped: Counter = Counter()
+        candidates = 0
+        with db.connection(self.db_url) as conn, conn.cursor(name="full_text_candidates") as cur:
+            for posts in self.posts.full_text_candidate_batches(
+                    cur, short_chars=full_text.SHORT_BODY_CHARS, source_id=source_id, retry=retry, limit=limit,
+                    rule=full_text.FULL_TEXT_RULE if rule else None, outcomes=full_text.READ_AGAIN_OUTCOMES,
+                    skip_hosts=sorted(full_text.NOT_ARTICLE_HOSTS) if (rule or browser) else (),
+                    last_outcomes=BROWSER_OUTCOMES if browser else (), batch=CANDIDATE_BATCH):
+                candidates += len(posts)
+                found, why = plan(posts, self.registry, rule=rule or browser)
+                for host, items in found.items():
+                    sites.setdefault(host, []).extend(items)
+                skipped.update(why)
         summary: Dict[str, Any] = {
-            "candidates": len(posts),
+            "candidates": candidates,
             "to_read": sum(len(items) for items in sites.values()),
             "sites": len(sites),
             "skipped": dict(skipped),

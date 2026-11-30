@@ -364,6 +364,37 @@ class RuleRepairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self._repair(again))["to_read"], 0)
         self.assertEqual(again.requests, [])
 
+    async def test_candidates_taken_a_batch_at_a_time_read_the_same_posts_in_the_same_order(self):
+        # v10.60: the start held every candidate at once (the 11-27 copy: 22,532 posts, every one skipped); a batch at
+        # a time it keeps only the posts to read: the same ones, in the same order, with the same counts
+        from unittest import mock
+
+        urls = [f"{RSITE}/2026/post-{n}" for n in range(5)]
+        for url in urls[:3]:
+            self._upsert(url)
+        self._upsert(f"{RSITE}/2026/episode.mp3", title="An episode")   # a candidate, never read: skipped
+        for url in urls[3:]:
+            self._upsert(url)
+        whole = await self._repair(FakeHttp(), dry_run=True)
+        with mock.patch.object(repair_full_text, "CANDIDATE_BATCH", 2):
+            batched = await self._repair(FakeHttp(), dry_run=True)
+        self.assertEqual(batched, whole)
+        self.assertEqual((whole["candidates"], whole["to_read"], whole["skipped"]),
+                         (6, 5, {"link is not an article": 1}), whole)
+        which = dict(short_chars=full_text.SHORT_BODY_CHARS, source_id=self.source_id,
+                     rule=full_text.FULL_TEXT_RULE, outcomes=full_text.READ_AGAIN_OUTCOMES)
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            listed = [p["url"] for p in self.repo.full_text_candidates(cur, **which)]
+        with psycopg.connect(self.url) as conn, conn.cursor(name="candidates") as cur:
+            batches = list(self.repo.full_text_candidate_batches(cur, batch=4, **which))
+        self.assertEqual([len(b) for b in batches], [4, 2])
+        self.assertEqual([p["url"] for b in batches for p in b], listed)
+        http = FakeHttp({url: article_page(url) for url in urls})
+        with mock.patch.object(repair_full_text, "CANDIDATE_BATCH", 2):
+            summary = await self._repair(http)
+        self.assertEqual(http.requests, [url for url in listed if url in urls])
+        self.assertEqual(summary["outcomes"], {"full": 5}, summary)
+
     async def test_a_feed_refetch_keeps_the_outcome_and_the_version(self):
         url = f"{RSITE}/2026/kept"
         post_id = self._upsert(url, {PAGE_OUTCOME_KEY: {"outcome": "needs_script", "at": "x"}, FULL_TEXT_RULE_KEY: 2})

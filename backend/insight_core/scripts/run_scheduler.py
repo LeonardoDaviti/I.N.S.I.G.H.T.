@@ -23,7 +23,7 @@ import sys
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional, Sequence, Tuple
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BACKEND_DIR))
@@ -276,25 +276,38 @@ async def _heartbeat() -> None:
         await asyncio.sleep(heartbeat.BEAT_SECONDS)
 
 
-def startup_repairs(db_url: str) -> None:
-    """The start's one-off repairs, each in its own thread, in a spawned process."""
-    import threading
-
-    setup_logging(debug_mode=False)
+def startup_repairs_jobs() -> Tuple[Callable[[str], Any], ...]:
+    """The start's one-off repairs, in the order they run. The full-text repair last: the only one that can take
+    hours (a new rule version reads thousands of pages, a site at a time, politely)."""
     from insight_core.scripts import repair_0135, repair_0137, repair_full_text, rerun_archives_0143
     from insight_core.scripts.repair_normalized_urls import repair_safely
     from insight_core.services import data_repairs
-    threads = [threading.Thread(target=job, args=(db_url,)) for job in (
+    return (
         data_repairs.run_safely,             # the registered repairs, once per version (the Operations page)
         repair_safely,                       # posts stored without a normalized address
         repair_0135.repair_safely,           # Telegram dates, transcripts
         repair_0137.repair_safely,           # collapsed feeds, author lines, bridge dates
-        repair_full_text.repair_safely,      # teasers left short, read again
-        rerun_archives_0143.rerun_safely)]   # capped feeds planned again
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+        rerun_archives_0143.rerun_safely,    # capped feeds planned again
+        repair_full_text.repair_safely)      # teasers left short, read again
+
+
+def startup_repairs(db_url: str, jobs: Optional[Sequence[Callable[[str], Any]]] = None) -> None:
+    """The start's one-off repairs, one after another, in a spawned process (the scheduler's loop never waits for
+    them). Until v10.59 each ran in a thread of its own, all at once: their memory added up (a start took the jobs
+    container from ~200 MB to 1.1-2.9 GB, 11-21..28). One after another, the process holds one repair's rows at a
+    time, and what one freed goes back to the OS before the next. A repair that raises is logged and the next runs
+    all the same, as a failing thread left the others running."""
+    setup_logging(debug_mode=False)
+    from insight_core.utils.idle_trim import libc_trim
+    trim = libc_trim()
+    for job in (startup_repairs_jobs() if jobs is None else jobs):
+        try:
+            job(db_url)
+        except (Exception, SystemExit):  # noqa: BLE001 - one repair never stops the others
+            logger.exception("Start repair %s failed; the next runs", getattr(job, "__qualname__", job))
+        gc.collect()
+        if trim is not None:
+            trim()
 
 
 def repair_asks(db_url: str, running: Optional[Any]) -> Optional[Any]:
