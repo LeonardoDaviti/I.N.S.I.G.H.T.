@@ -385,8 +385,9 @@ and read by the same article rules; a page that is a challenge even to the brows
 "Summary only", read again a week later). 404/402/451 and paywalled pages are never rendered. Without it nothing
 changes.
 
-    docker compose --profile browser up -d --build browser
-    echo "INSIGHT_BROWSER_URL=http://browser:8790" >> .env    # then restart backend and ingestion
+    echo "COMPOSE_PROFILES=browser" >> .env                  # compose starts the browser; ./update builds it too
+    echo "INSIGHT_BROWSER_URL=http://browser:8790" >> .env    # backend and ingestion use it
+    bash ./update                                            # builds, migrates, starts everything with the browser
 
 The service owns the pace: 3-5 s between a site's actions, at most `INSIGHT_BROWSER_DAILY_ACTIONS` (300) a site a day,
 and an hour's pause (doubling on repeat) at the first 429, 403 or challenge; it keeps that state in the

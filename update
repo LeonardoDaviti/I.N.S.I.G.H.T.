@@ -23,6 +23,13 @@ setting() {
 }
 
 REPOS=(insight-backend insight-frontend)
+# Issue 0293: the browser service is opt-in, by COMPOSE_PROFILES=browser in .env (compose reads it for `up` too);
+# when it is on, every update builds it with the rest and tags it for a rollback, so its code never goes stale.
+SERVICES=(backend ingestion frontend)
+if [[ ",$(setting COMPOSE_PROFILES ""),"  == *",browser,"* ]]; then
+  REPOS+=(insight-browser)
+  SERVICES+=(browser)
+fi
 
 images() {
   for repo in "${REPOS[@]}"; do
@@ -95,7 +102,7 @@ if [[ "${1:-}" == "--refresh" ]]; then pull=(--pull); fi
 # Build first, while the running containers keep serving (issue 0062). No `down` before it:
 # that took INSIGHT offline for the whole 1-3 minute build. `up -d` then recreates only the
 # containers whose image or config changed, so the site is down only while they restart.
-sudo --preserve-env=INSIGHT_VERSION,INSIGHT_COMMIT,INSIGHT_COMMIT_DATE docker compose build "${pull[@]}" backend ingestion frontend
+sudo --preserve-env=INSIGHT_VERSION,INSIGHT_COMMIT,INSIGHT_COMMIT_DATE docker compose build "${pull[@]}" "${SERVICES[@]}"
 # v10.17 (0188): the build tagged by version and commit too, for ./update --rollback.
 version="$(grep -oE 'v[0-9]+(\.[0-9]+)*' VERSION | head -n1 || true)"
 tag_images "${version:-$INSIGHT_COMMIT}" "$INSIGHT_COMMIT"
