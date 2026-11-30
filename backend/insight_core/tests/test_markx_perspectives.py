@@ -366,6 +366,15 @@ class Stage(unittest.TestCase):
         self.assertEqual(self.stage()["waiting_entities"], 1)
         self.assertEqual(self.tasks_of("perspective"), [])
 
+    def test_an_open_reading_task_waits_while_ent_v5_is_on(self):
+        """v10.60: switch on, a new post's mentions come from its `reading` task (no `entities` task is asked)."""
+        from insight_core.markx import reading5
+        ps = self.three()
+        repo.add_task(self.cur, kind="reading", guide="ent-v6", subject_kind="post", input="a reading", a=ps[0])
+        for mode, waits in (("off", set()), ("shadow", set()), ("on", {ps[0]})):
+            reading5.set_mode(self.cur, mode)
+            self.assertEqual(P.entities_waiting(self.cur, ps), waits, mode)
+
     def test_the_view_and_the_label_buttons(self):
         ps = self.three()
         sid = self.story(ps)

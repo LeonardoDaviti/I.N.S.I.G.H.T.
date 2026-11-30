@@ -1281,8 +1281,28 @@ def _plan_reading(cur: Cursor, **kw: Any) -> int:
     return reading5.plan(cur, **kw)
 
 
+REPLACED_BY_READING = ("read", "entities", "read3")   # the old kinds a post ent-v5 reads is not asked (reading5)
+
+
+def reading_first(planners: Dict[str, Any]) -> None:
+    """Moves `reading` (in place) just before the first kind it replaces, every other kind in its order: the lane
+    (jobs.Jobs.lane) runs a table in its order, each kind in its own transaction, so the old kinds' planners see a new
+    post's `reading` task and skip the post (reading5.old_kinds_sql) in the same pass. A table without both: as is."""
+    keys = list(planners)
+    old = [keys.index(k) for k in REPLACED_BY_READING if k in planners]
+    if "reading" not in planners or not old or keys.index("reading") < min(old):
+        return
+    keys.remove("reading")
+    keys.insert(min(old), "reading")
+    items = [(k, planners[k]) for k in keys]
+    planners.clear()
+    planners.update(items)
+
+
 PLANNERS["reading"] = _with_last_posts("reading", _plan_reading)
 FRESH_PLANNERS["reading"] = _with_last_posts("reading", _plan_reading)
+reading_first(PLANNERS)         # v10.60: added after them, it ran last and the old kinds asked every new post too
+reading_first(FRESH_PLANNERS)
 
 
 def _plan_cite(cur: Cursor, **kw: Any) -> int:

@@ -792,9 +792,13 @@ def done_hashes(cur: Any, story_ids: Sequence[str]) -> Dict[str, str]:
 
 
 def entities_waiting(cur: Any, posts: Sequence[str]) -> Set[str]:
-    """The posts whose entities task is open or leased (their mentions, the maker's evidence, are still to come)."""
-    cur.execute("""SELECT DISTINCT a::text FROM mx_tasks WHERE kind = 'entities' AND status IN ('open', 'leased')
-                    AND a = ANY(%s::uuid[])""", (list(posts),))
+    """The posts whose entities task is open or leased (their mentions, the maker's evidence, are still to come): the
+    `entities` kind's, and while ent-v5's switch is on (its mentions the current set) the `reading` kind's, which then
+    asks a new post instead (reading5.old_kinds_sql)."""
+    from insight_core.markx import reading5   # reading5 imports tasks, which imports much
+    kinds = ["entities"] + ([reading5.KIND] if reading5.is_on(cur) else [])
+    cur.execute("""SELECT DISTINCT a::text FROM mx_tasks WHERE kind = ANY(%s) AND status IN ('open', 'leased')
+                    AND a = ANY(%s::uuid[])""", (kinds, list(posts)))
     return {r[0] for r in cur.fetchall()}
 
 

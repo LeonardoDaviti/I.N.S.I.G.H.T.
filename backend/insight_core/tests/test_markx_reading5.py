@@ -251,5 +251,67 @@ class TheSubtype(unittest.TestCase):
             self.assertTrue(set(types) <= set(schemas.EVENT_TYPES))
 
 
+
+REPLACED = ("read", "entities", "read3")   # the old kinds a post ent-v5 reads is not asked (reading5.old_kinds_sql)
+
+
+class TheOrder(unittest.TestCase):
+    """v10.60: `reading` plans before the kinds it replaces, in the lane's fresh pass and in its general pass, so that
+    their planners see its task in the same pass (old_kinds_sql asks for none)."""
+
+    def test_reading_comes_before_read_entities_and_read3_in_both_tables(self):
+        for name in ("FRESH_PLANNERS", "PLANNERS"):
+            order = list(getattr(tasks, name))
+            for kind in REPLACED:
+                self.assertLess(order.index(R.KIND), order.index(kind), (name, order))
+
+    def test_nothing_else_moves(self):
+        for name in ("FRESH_PLANNERS", "PLANNERS"):
+            order = list(getattr(tasks, name))
+            self.assertEqual(order[order.index(R.KIND) + 1], tasks.REPLACED_BY_READING[0], (name, order))
+        self.assertEqual(list(tasks.FRESH_PLANNERS), ["reading", "read", "entities", "read3"])
+
+    def test_reordering_states_the_rule_and_leaves_other_tables_alone(self):
+        got = {"a": 1, "read": 2, "b": 3, "reading": 4, "c": 5}
+        tasks.reading_first(got)
+        self.assertEqual(list(got), ["a", "reading", "read", "b", "c"])
+        for same in ({"a": 1, "reading": 2}, {"reading": 1, "read": 2}, {"read": 1, "b": 2}):
+            want = list(same)
+            tasks.reading_first(same)
+            self.assertEqual(list(same), want)
+
+
+from insight_core.tests import test_markx_api as _markx_api   # noqa: E402 - the lane runs on the scratch database
+
+
+class TheLanePass(_markx_api._Api):
+    """The jobs' lane (jobs.Jobs.lane) over a new post, with the real planners: switch on, only ent-v5's `reading`
+    task; off, the old kinds as before (and no `reading`); shadow, both."""
+    plan = True
+
+    def kinds(self, pid):
+        self.cur.execute("SELECT DISTINCT kind FROM mx_tasks WHERE a = %s", (pid,))
+        return {k for (k,) in self.cur.fetchall()} & {R.KIND, *REPLACED}
+
+    def test_on_a_new_post_gets_only_a_reading_task(self):
+        R.set_mode(self.cur, "on")
+        pid = self.post(title="Globex bought Initech")
+        self.lane()
+        self.assertEqual(self.kinds(pid), {R.KIND})
+        self.lane()                                                    # and in the passes after
+        self.assertEqual(self.kinds(pid), {R.KIND})
+
+    def test_off_the_old_kinds_are_asked_as_before(self):
+        pid = self.post(title="Globex bought Initech")
+        self.lane()
+        self.assertEqual(self.kinds(pid), {"read", "entities"})        # read3: a story's members only
+
+    def test_in_shadow_both_are_asked(self):
+        R.set_mode(self.cur, "shadow")
+        pid = self.post(title="Globex bought Initech")
+        self.lane()
+        self.assertEqual(self.kinds(pid), {R.KIND, "read", "entities"})
+
+
 if __name__ == "__main__":
     unittest.main()
