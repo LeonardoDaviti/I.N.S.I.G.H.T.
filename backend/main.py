@@ -41,6 +41,7 @@ from insight_core.services.archive_jobs import ArchiveJobs
 from insight_core.services.archive_jobs import exclusive as exclusive_lane
 from insight_core.services.credentials_service import LoginFailed
 from insight_core.services.media_proxy_service import MediaFetchFailed, MediaNotAllowed
+from insight_core.services.sources_service import subreddit_source
 from insight_core.services.operations_service import (
     CADENCE_OVERRIDE_MAX_HOURS,
     CADENCE_OVERRIDE_MIN_HOURS,
@@ -1031,12 +1032,14 @@ async def add_source(request: NewSourceRequest):
     if request.page_watch is not None:
         settings["page_watch"] = request.page_watch
     handle = (request.handle_or_url or "").strip()
+    if request.page_watch is None:   # a subreddit in any form is the browser's Reddit source (v10.62)
+        platform, handle = subreddit_source(platform, handle)
     check = await feed_finder.test_read(services().source_fetch.kinds,
                                         {"platform": platform, "handle_or_url": handle, "settings": settings}) \
         if handle and request.page_watch is None else None   # a page to follow: its preview read it
     if check is not None and check.gone:
         raise ValueError(f"Not added: {handle} can't be read: {check.reason}")
-    created = await asyncio.to_thread(services().sources.add_with_settings, platform, request.handle_or_url,
+    created = await asyncio.to_thread(services().sources.add_with_settings, platform, handle,
                                       settings=settings, enabled=(request.state or "enabled") == "enabled")
     recognised = await _recognise_new_source(created["source_id"], platform, created["handle"], settings)
     named = None if str(settings.get("display_name") or "").strip() else await _name_new_source(

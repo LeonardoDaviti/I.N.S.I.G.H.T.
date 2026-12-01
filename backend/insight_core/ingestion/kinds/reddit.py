@@ -23,6 +23,7 @@ import asyncio
 import base64
 import html as html_lib
 import json
+import re
 import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -85,6 +86,19 @@ def is_feed(source: Mapping[str, Any]) -> bool:
     return (source.get("settings") or {}).get(FEED_SETTING) == "home"
 
 _POST_URL_PREFIXES = ("https://reddit.com", "https://www.reddit.com", "http://reddit.com", "http://www.reddit.com")
+
+
+_SUBREDDIT = re.compile(
+    r"^(?:(?:https?://)?(?:(?:www|old|new|np|m|sh)\.)?reddit\.com)?/?r/([A-Za-z0-9_]{2,21})"
+    r"(?:\.rss|/(?:\.rss|(?:new|hot|top|rising)/?(?:\.rss)?)?)?(?:[?#].*)?$", re.IGNORECASE)
+
+
+def subreddit_of(address: str) -> Optional[str]:
+    """The subreddit an address names, in any form a person pastes (r/x, /r/x/, reddit.com/r/x, its new/top pages,
+    its .rss feed), else None: a post, a user, the home page or another site is no subreddit. Every add path and the
+    v10.62 repair use it, so one subreddit is one source whatever its address looked like."""
+    m = _SUBREDDIT.match((address or "").strip())
+    return m.group(1) if m else None
 
 
 def subreddit_name(source_handle: str) -> str:

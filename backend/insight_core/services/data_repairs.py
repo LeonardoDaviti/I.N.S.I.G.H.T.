@@ -105,6 +105,29 @@ def _reopen_failed_tracks(db_url: str, dry_run: bool) -> Dict[str, Any]:
     return {"counts": {"track questions asked again": out["reopened"]}, "sample": sample}
 
 
+def _reddit_one_source(db_url: str, dry_run: bool) -> Dict[str, Any]:
+    from insight_core.scripts import reddit_one_source
+    with _connect(db_url) as conn:
+        out = reddit_one_source.run(conn, dry_run=dry_run)
+    if not dry_run and (out["converted"] or out["merged"]):
+        try:   # the export follows the database (the API's own add/delete do the same)
+            from insight_core.services.source_config_sync_service import SourceConfigSyncService
+            SourceConfigSyncService(db_url).sync_db_to_json()
+        except Exception:  # noqa: BLE001 - the database is the truth; the next source change exports again
+            logger.exception("Data repairs: could not export sources.json")
+    return {"counts": {"made Reddit sources": out["converted"], "duplicates merged": out["merged"],
+                       "posts moved": out["posts_moved"]}, "sample": out["sample"]}
+
+
+def _restart_limited_threads(db_url: str, dry_run: bool) -> Dict[str, Any]:
+    from insight_core.scripts import restart_limited_threads
+    with _connect(db_url) as conn:
+        out = restart_limited_threads.run(conn, dry_run=dry_run)
+    sample = [{"label": f"{s['url']}: {s['error']}"[:160], "url": s["url"], "post_id": s["post_id"]}
+              for s in out["sample"]]
+    return {"counts": {"threads read again": out["restarted"]}, "sample": sample}
+
+
 REPAIRS: Sequence[Repair] = (
     Repair("hide_listing_pages", "v10.35", "Hide stored listing pages",
            "Tag, category and author listing pages stored as posts are hidden through their source's item filter.",
@@ -124,6 +147,13 @@ REPAIRS: Sequence[Repair] = (
            "v10.47: also the older guides' questions, an out verdict that says why not) are asked once more under "
            "the v10.47 checks.",
            _reopen_failed_tracks),
+    Repair("reddit_one_source", "v10.62", "One subreddit, one Reddit source",
+           "A subreddit added as an RSS feed becomes a Reddit source read by the browser (points, comments, threads); "
+           "two sources of one subreddit become one, every post kept.",
+           _reddit_one_source),
+    Repair("restart_limited_threads", "v10.62", "Read again the threads a Reddit pause stopped",
+           "Discussion threads stopped only because the browser was paused (a 429, the day's budget) are due again.",
+           _restart_limited_threads),
 )
 
 

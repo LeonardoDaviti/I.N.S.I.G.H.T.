@@ -19,6 +19,31 @@ def _valid_page_watch(value: Any) -> Dict[str, Any]:
     return {"prefix": normalise_prefix(prefix)} if prefix else {}
 
 
+def subreddit_source(platform: str, handle: str) -> Tuple[str, str]:
+    """(platform, handle) as INSIGHT keeps it: any address naming a subreddit (r/x, reddit.com/r/x, its .rss feed,
+    whatever platform the add dialog guessed) is the Reddit source r/<name>, read by the browser (0293, v10.62).
+    Every other address is returned as it came."""
+    from insight_core.ingestion.kinds.reddit import subreddit_of
+    name = subreddit_of(handle)
+    return ("reddit", f"r/{name}") if name else (platform, handle)
+
+
+def same_subreddit_sources(cur: Any, name: str) -> List[Dict[str, Any]]:
+    """Every source naming the subreddit `name` (any platform, any address form; case never matters)."""
+    from insight_core.ingestion.kinds.reddit import subreddit_of
+    cur.execute("SELECT id, platform, handle_or_url FROM sources WHERE handle_or_url ILIKE %s",
+                (f"%r/{name}%",))
+    return [{"id": str(i), "platform": p, "handle_or_url": h} for i, p, h in cur.fetchall()
+            if (subreddit_of(h) or "").lower() == name.lower()]
+
+
+def _refuse_a_second_subreddit(cur: Any, handle: str) -> None:
+    from insight_core.ingestion.kinds.reddit import subreddit_of
+    name = subreddit_of(handle)
+    if name and same_subreddit_sources(cur, name):
+        raise ValueError(f"r/{name} is already a source")
+
+
 class SourcesService:
     """Manages sources (add, update, delete, list)."""
     
@@ -90,8 +115,12 @@ class SourcesService:
         if not handle:
             raise ValueError("handle_or_url is required")
         settings = self._valid_settings(settings or {})
+        if "page_watch" not in settings:
+            platform, handle = subreddit_source(platform, handle)
         try:
             with db.transaction(self.db_url) as cur:
+                if platform == "reddit":
+                    _refuse_a_second_subreddit(cur, handle)
                 source_id = self.repo.insert_source(cur, platform, handle, in_main_digest=in_main_digest)
                 if settings:
                     self.repo.merge_source_settings(cur, source_id, settings)
