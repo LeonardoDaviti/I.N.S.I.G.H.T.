@@ -116,6 +116,7 @@ class BrowserSessions:
         site = self._site(site)
         answer = await self.browser.session_status(site)
         now = self.now()
+        before = self.repo.get(site)
         if answer.get("state") == "limited":
             self.repo.record(site, paused_until=datetime.fromtimestamp(float(answer.get("until") or 0), timezone.utc),
                              pause_reason=str(answer.get("reason") or "limited"))
@@ -123,6 +124,8 @@ class BrowserSessions:
             self.repo.record(site, logged_in=bool(answer.get("logged_in")), account=answer.get("as"), checked_at=now,
                              cookie_days_left=answer.get("cookie_days_left"),
                              last_error=None if answer.get("logged_in") else "logged out")
+            if answer.get("logged_in") and (before is None or not before.logged_in):
+                self.fresh_start(site)
         else:
             self.repo.record(site, last_error=f"check: {answer.get('state')} {answer.get('error') or ''}".strip())
         return await self._state(site)
@@ -145,7 +148,10 @@ class BrowserSessions:
             raise ValueError("That address is not the site's own: only its login links are opened.")
         if answer.get("state") != "ok":
             raise ValueError(f"The browser could not open it: {answer.get('reason') or answer.get('state')}")
-        return await self.check(site)
+        row = await self.check(site)
+        # what the site showed after the link: its page's title and address path (an expired link, a button to press)
+        return {**row, "opened": {"title": answer.get("title"), "path": answer.get("path") or answer.get("now_at"),
+                                  "logged_in": bool(answer.get("logged_in"))}}
 
     async def login_end(self, site: str) -> Dict[str, Any]:
         site = self._site(site)
@@ -160,6 +166,18 @@ class BrowserSessions:
         self.repo.record(site, logged_in=False, account=None, cookie_days_left=None, checked_at=self.now(),
                          last_error="logged out from INSIGHT")
         return await self._state(site)
+
+    def fresh_start(self, site: str) -> int:
+        """The session just logged in: its sources' failures and backoff go (fetch_state.clear_failures, the one place
+        for it), so a source that failed before the session (Reddit's refused API: 11 failures, a 4-day backoff) is
+        read at the next tick. Only the enabled sources whose kind reads through this session. Returns how many."""
+        from insight_core.db.repo_fetch_state import FetchStateRepository
+        from insight_core.db.repo_sources import SourcesRepository
+        with db.transaction(self.db_url) as cur:
+            ids = SourcesRepository.session_sources_in(cur, site)
+            for source_id in ids:
+                FetchStateRepository().clear_failures(cur, source_id)
+        return len(ids)
 
     def window(self, token: str) -> Optional[str]:
         """The site whose login window this token opens, else None (the proxy answers 404)."""

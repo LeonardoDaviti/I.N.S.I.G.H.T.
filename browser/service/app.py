@@ -2,7 +2,8 @@
 
 A small JSON API on the compose network (no published port). Every answer carries `requests` (what the pages made)
 and `actions` (what the reader did) for this call, and `state`: ok, limited (with `until`, epoch seconds, and
-`reason`: 429, 403, challenge or budget), challenged, logged_out, refused or error.
+`reason`: 429, 403, challenge or budget), challenged, logged_out, busy (the site's login window is open: the
+reading calls never touch it), refused or error (with the exception's class and message; its traceback logged).
 
   GET  /health                                   -> {ok, today}
   GET  /stats                                    -> {today, sites}
@@ -123,6 +124,14 @@ def _own_address(site: sites.Site, url: str) -> None:
     guard.check(url)
 
 
+def _busy(call: Call, site: sites.Site, **fields: Any) -> Optional[Dict[str, Any]]:
+    """The site's login window is open: its profile is the owner's until the login ends. A reading call answers
+    "busy" (INSIGHT skips it: no failure, no backoff) and never touches the window."""
+    if site.name in sessions.kept_open:
+        return call.answer("busy", reason="login open", **fields)
+    return None
+
+
 def _logged_out(call: Call, **fields: Any) -> Dict[str, Any]:
     pace.count("logouts")
     return call.answer("logged_out", logged_in=False, **fields)
@@ -195,6 +204,9 @@ async def do_listing(body: Dict[str, Any]) -> Dict[str, Any]:
         return call.answer("refused", error=str(exc), **empty)
     except pace_mod.Limited as exc:
         return _limited(call, exc, **empty)
+    busy = _busy(call, site, **empty)
+    if busy:
+        return busy
     seen: Dict[str, Dict[str, Any]] = {}
     scrolls, stopped, empty_run = 0, False, 0
     async with sessions.opened(site, keep=site.name in sessions.kept_open) as context:
@@ -305,6 +317,9 @@ async def do_thread(body: Dict[str, Any]) -> Dict[str, Any]:
         return call.answer("refused", error=str(exc), **empty)
     except pace_mod.Limited as exc:
         return _limited(call, exc, **empty)
+    busy = _busy(call, site, **empty)
+    if busy:
+        return busy
     async with sessions.opened(site, keep=site.name in sessions.kept_open) as context:
         if await session.session_cookie(context, site) is None:
             return _logged_out(call, **empty)
@@ -400,6 +415,9 @@ async def do_subscriptions(body: Dict[str, Any]) -> Dict[str, Any]:
         return call.answer("refused", error=str(exc), **empty)
     except pace_mod.Limited as exc:
         return _limited(call, exc, **empty)
+    busy = _busy(call, site, **empty)
+    if busy:
+        return busy
     names: List[str] = []
     pages = 0
     async with sessions.opened(site, keep=site.name in sessions.kept_open) as context:
@@ -457,7 +475,8 @@ async def do_login_open(body: Dict[str, Any]) -> Dict[str, Any]:
         cookie = await session.session_cookie(context, site)
         parts = urllib.parse.urlsplit(page.url)
         return call.answer("ok", logged_in=cookie is not None, status=response.status if response else None,
-                           now_at=f"{parts.netloc}{parts.path}"[:120], title=(await page.title())[:120],
+                           now_at=f"{parts.netloc}{parts.path}"[:120], path=parts.path[:120] or "/",
+                           title=(await page.title())[:120],
                            cookie_days_left=_days_left(cookie))
 
 
@@ -565,8 +584,8 @@ async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
         else:
             answer = await route(data if isinstance(data, dict) else {})
     except Exception as exc:  # noqa: BLE001 - one bad call never stops the service
-        logger.exception("call failed")
-        status, answer = 500, {"state": "error", "error": type(exc).__name__}
+        logger.exception("call failed: %s", " ".join(line[:2]) if 'line' in locals() else "?")
+        status, answer = 500, {"state": "error", "error": f"{type(exc).__name__}: {str(exc)[:300]}".rstrip(": ")}
     payload = json.dumps(answer).encode("utf-8")
     writer.write(f"HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
                  f"Connection: close\r\n\r\n".encode("latin-1") + payload)

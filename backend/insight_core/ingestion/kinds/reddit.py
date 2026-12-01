@@ -68,6 +68,7 @@ ROUND_SCROLLS = 8            # a round scrolls only while every post is new, at 
 KNOWN_IDS = 100              # the stored posts a round may stop at
 LOGGED_OUT_RECHECK = timedelta(hours=6)   # a logged-out site is asked again at most this often (or after a login)
 LOG_IN_AGAIN = f"Reddit's session is logged out: log in again in {CONNECTIONS_HINT}"
+LOGIN_OPEN = "Reddit's login window is open: read after the login"
 SELF_TYPES = frozenset({"text", "multi_media"})
 # The home feed (option C, slice 5): one source per account, settings.reddit_feed = "home", read 1-2 times a day
 FEED_SETTING = "reddit_feed"
@@ -313,6 +314,8 @@ class RedditKind(BaseKind):
         the round stopped (unavailable, never backoff)."""
         state = answer.get("state")
         now = self.now()
+        if state == "busy":   # the owner is logging in: this round waits, nothing failed
+            raise KindUnavailable(LOGIN_OPEN)
         if state in ("limited", "challenged"):
             until = datetime.fromtimestamp(float(answer.get("until") or now.timestamp()), timezone.utc)
             reason = str(answer.get("reason") or state)
@@ -365,7 +368,7 @@ class RedditKind(BaseKind):
                 subs = await browser.subscriptions(SESSION_SITE)
                 if subs.get("state") == "ok":
                     await asyncio.to_thread(self.sessions.keep_subscriptions, SESSION_SITE, subs.get("names") or [], now)
-                elif subs.get("state") in ("limited", "logged_out"):
+                elif subs.get("state") in ("limited", "logged_out", "busy"):
                     await self._stopped(subs, browser, "subscriptions")
         answer = await browser.listing(SESSION_SITE, HOME_FEED, [], FEED_SCROLLS)
         await self._stopped(answer, browser, "home feed")

@@ -30,9 +30,10 @@ function SiteRow({ row }: { row: BrowserSessionRow }) {
     mutationFn: (action: 'check' | 'login/start' | 'login/end' | 'logout') => api.browserSessionAction(row.site, action),
     onSuccess: keep,
   });
+  const [opened, setOpened] = useState<BrowserSessionRow['opened']>(undefined);
   const paste = useMutation({
     mutationFn: () => api.browserLoginOpen(row.site, address),
-    onSuccess: (next) => { keep(next); setAddress(''); },
+    onSuccess: (next) => { keep(next); setAddress(''); setOpened(next.opened); },
   });
   const error = act.error ?? paste.error;
   const pasteId = `browser-paste-${row.site}`;
@@ -80,6 +81,13 @@ function SiteRow({ row }: { row: BrowserSessionRow }) {
             </Field>
             <Button size="sm" type="submit" disabled={!address.trim() || paste.isPending}>open</Button>
           </form>
+          {opened ? (
+            <p className="text-[0.8125rem] text-fg-2 [overflow-wrap:anywhere]" aria-live="polite">
+              {opened.logged_in ? `${row.label}: logged in.` : `${row.label}: still logged out.`}{' '}
+              The window shows &ldquo;{opened.title || 'a page with no title'}&rdquo;{opened.path ? ` (${opened.path})` : ''}
+              {opened.logged_in ? '' : ': the link may have expired, or a button is waiting in the window.'}
+            </p>
+          ) : null}
         </div>
       ) : null}
       {error ? (

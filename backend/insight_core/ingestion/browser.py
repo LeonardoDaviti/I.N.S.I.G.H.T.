@@ -34,6 +34,11 @@ class Challenged(HttpError):
     """The browser met a bot challenge too: the page is the challenge, never the article."""
 
 
+class BrowserBusy(Exception):
+    """The session's login window is open: its profile is the owner's for now. Nothing failed: the call is skipped
+    (a round is unavailable, a discussion stays due), never counted as a failure or backoff."""
+
+
 class BrowserLimited(HttpError):
     """The service will not act on the site until `until` (epoch seconds): `reason` 429, 403, challenge or budget.
     A limiting HttpError (status 429, retry_after the seconds left)."""
@@ -67,6 +72,8 @@ class BrowserClient:
     def raise_for(self, answer: Mapping[str, Any], url: str) -> None:
         """The answer's trouble as the HTTP client's errors: limited, challenged, refused, a status of 400+."""
         state = answer.get("state")
+        if state == "busy":
+            raise BrowserBusy(f"The browser's login window is open ({url})")
         if state == "limited":
             raise BrowserLimited(f"Browser limited on {url} ({answer.get('reason')})",
                                  until=float(answer.get("until") or self.clock()), reason=str(answer.get("reason")),

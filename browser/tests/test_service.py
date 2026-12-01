@@ -178,6 +178,19 @@ class C_Render(unittest.TestCase):
         self.assertEqual((got["state"], got["challenged"], got["marker"]), ("ok", False, None))
         self.assertEqual(call(SVC, "POST", "/render", {"url": "http://testweb:8000/article/plain"})["state"], "ok")
 
+    def test_an_error_answer_names_the_exception_and_logs_its_traceback(self):
+        out = sh("docker", "exec", WEB, "python3", "-c",
+                 "import json, urllib.request, urllib.error\n"
+                 f"r = urllib.request.Request('http://{SVC}:8790/session/listing', method='POST', "
+                 "data=json.dumps({'site': 'reddit', 'url': 'http://testweb:8000/r/examplesub/new/', "
+                 "'max_scrolls': 'many'}).encode(), headers={'Content-Type': 'application/json'})\n"
+                 "try:\n    urllib.request.urlopen(r)\nexcept urllib.error.HTTPError as e:\n"
+                 "    print(e.code, e.read().decode())")
+        status, _, body = out.partition(" ")
+        self.assertEqual(status, "500")
+        self.assertTrue(json.loads(body)["error"].startswith("ValueError: invalid literal for int()"), body)
+        self.assertIn("Traceback", subprocess.run(["docker", "logs", SVC], capture_output=True, text=True).stderr)
+
     def test_private_and_unlisted_addresses_are_refused_before_the_browser(self):
         for url in ("http://127.0.0.1:8000/", "http://169.254.169.254/latest/", f"http://{WEB}:8000/article/plain",
                     "file:///etc/passwd"):
@@ -367,7 +380,7 @@ class D_SessionThread(unittest.TestCase):
     def test_6_a_session_page_never_reaches_a_private_address(self):
         before = hits()
         got = call(SVC, "POST", "/session/login_open", {"site": "reddit", "address": f"http://testweb:8000/probe/?host={WEB}"})
-        self.assertEqual(got["state"], "ok")
+        self.assertEqual((got["state"], got["title"], got["path"]), ("ok", "Probe", "/probe/"))   # what the site showed
         after = hits()
         self.assertGreater(after.get("/allowed-hit.png", 0), before.get("/allowed-hit.png", 0))   # its own site loads
         for path in ("/private-hit.png", "/private-fetch"):
@@ -415,7 +428,15 @@ class D_Settings(unittest.TestCase):
             time.sleep(0.3)
         self.assertTrue(self._vnc_up())
         self.assertTrue(call(SVC, "GET", "/stats")["login_open"])
+        # while the owner logs in, the reading calls never touch the window: "busy", no action (INSIGHT skips them)
+        listing = {"site": "reddit", "url": "http://testweb:8000/r/examplesub/new/", "known_ids": [], "max_scrolls": 1}
+        for path, body in (("/session/listing", listing), ("/session/subscriptions", {"site": "reddit"}),
+                           ("/session/thread", {"site": "reddit", "url": D_SessionThread.URL})):
+            got = call(SVC, "POST", path, body)
+            self.assertEqual((got["state"], got["reason"], got["actions"]), ("busy", "login open", 0), path)
+        self.assertTrue(call(SVC, "POST", "/session/status", {"site": "reddit"})["logged_in"])   # harmless: allowed
         call(SVC, "POST", "/session/login_end", {"site": "reddit"})
+        self.assertEqual(call(SVC, "POST", "/session/listing", listing)["state"], "ok")
         time.sleep(1)
         self.assertFalse(self._vnc_up())
         self.assertNotIn("chrom", sh("docker", "exec", SVC, "ps", "-eo", "comm"))

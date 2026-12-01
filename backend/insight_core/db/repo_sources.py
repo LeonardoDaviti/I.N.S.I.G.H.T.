@@ -98,6 +98,18 @@ class SourcesRepository:
                           AND COALESCE(settings ->> %s, '') <> 'home'""", (FEED_SETTING,))
         return {subreddit_name(row[0]).lower() for row in cur.fetchall() if subreddit_name(row[0])}
 
+    @staticmethod
+    def session_sources_in(cur: Cursor, site: str) -> List[str]:
+        """The enabled sources read through a browser session site (0293: "reddit": every subreddit source and the
+        home feed), by id."""
+        if site != "reddit":
+            return []
+        cur.execute("""SELECT id::text FROM sources
+                        WHERE enabled AND (platform = 'reddit' OR handle_or_url ~* '(^|//)([a-z]+\\.)?reddit\\.com/r/'
+                                           OR handle_or_url ~* '^r/')
+                        ORDER BY id""")
+        return [row[0] for row in cur.fetchall()]
+
     def insert_source(self, cur: Cursor, platform: str, handle: str, *, in_main_digest: bool = True) -> str:
         query = """
             INSERT INTO sources (platform, handle_or_url, enabled, in_main_digest)

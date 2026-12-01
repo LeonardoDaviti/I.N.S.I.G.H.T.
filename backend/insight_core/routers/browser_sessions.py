@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
@@ -29,6 +30,7 @@ from pydantic import BaseModel
 from insight_core.services.browser_sessions import BrowserSessions, NotConfigured
 
 router = APIRouter(tags=["browser"])
+logger = logging.getLogger(__name__)
 _sessions: Optional[BrowserSessions] = None
 PASSED_HEADERS = ("content-type", "cache-control", "last-modified", "etag")
 
@@ -173,30 +175,42 @@ async def vnc_stream(websocket: WebSocket, token: str):
         return
     wanted = [p.strip() for p in (websocket.headers.get("sec-websocket-protocol") or "").split(",") if p.strip()]
     target = found.browser.vnc_url("websockify").replace("http://", "ws://", 1)
-    async with websockets.connect(target, subprotocols=wanted or None, max_size=None,
-                                  open_timeout=10) as upstream:
-        await websocket.accept(subprotocol=upstream.subprotocol)
+    from starlette.websockets import WebSocketDisconnect
+    closed = (websockets.ConnectionClosed, WebSocketDisconnect, RuntimeError, OSError)
 
-        async def down() -> None:
-            async for message in upstream:
-                if isinstance(message, bytes):
-                    await websocket.send_bytes(message)
-                else:
-                    await websocket.send_text(message)
+    async def down(upstream) -> None:
+        async for message in upstream:
+            if isinstance(message, bytes):
+                await websocket.send_bytes(message)
+            else:
+                await websocket.send_text(message)
 
-        async def up() -> None:
-            while True:
-                message = await websocket.receive()
-                if message["type"] == "websocket.disconnect":
-                    return
-                data = message.get("bytes")
-                await upstream.send(data if data is not None else message.get("text") or "")
+    async def up(upstream) -> None:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            data = message.get("bytes")
+            await upstream.send(data if data is not None else message.get("text") or "")
 
-        tasks = [asyncio.create_task(down()), asyncio.create_task(up())]
-        _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+    async def quietly(work) -> None:
+        """A side that closed (the window shut, the page left) ends the stream: no traceback, a debug line."""
+        try:
+            await work
+        except closed as exc:
+            logger.debug("Login window stream closed: %s", type(exc).__name__)
+
+    try:
+        async with websockets.connect(target, subprotocols=wanted or None, max_size=None,
+                                      open_timeout=10) as upstream:
+            await websocket.accept(subprotocol=upstream.subprotocol)
+            tasks = [asyncio.create_task(quietly(down(upstream))), asyncio.create_task(quietly(up(upstream)))]
+            _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+    except closed as exc:
+        logger.debug("Login window stream ended: %s", type(exc).__name__)
     with contextlib.suppress(Exception):
         await websocket.close()

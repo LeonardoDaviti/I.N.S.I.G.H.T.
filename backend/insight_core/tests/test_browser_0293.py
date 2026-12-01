@@ -423,6 +423,15 @@ class SubredditRounds(unittest.IsolatedAsyncioTestCase):
             await self._kind(idle).fetch_latest(self.source, 50)
         self.assertEqual(idle.calls, [])
 
+    async def test_a_login_window_open_is_a_skip_never_a_failure(self):
+        browser = FakeBrowser(statuses=[_status()], listings=[{"state": "busy", "reason": "login open", "records": [],
+                                                               "actions": 0, "requests": 0}])
+        with self.assertRaises(KindUnavailable) as raised:
+            await self._kind(browser).fetch_latest(self.source, 50)
+        self.assertEqual(raised.exception.reason, reddit.LOGIN_OPEN)
+        kept = self.sessions.get("reddit")
+        self.assertEqual((kept.paused_until, kept.last_error), (None, None))   # no pause, no error kept
+
     async def test_logged_out_stops_after_one_call(self):
         browser = FakeBrowser(statuses=[{"state": "logged_out", "logged_in": False, "requests": 0, "actions": 0}],
                               listings=[_listing(RECORDS)])

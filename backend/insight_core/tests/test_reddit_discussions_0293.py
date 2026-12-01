@@ -128,6 +128,18 @@ class Pass(_Api):
         v = call("GET", f"/api/markx/posts/{pid}/discussion")[1]
         self.assertEqual(v["comments"][c0]["url"], THREAD_URL + "comment/c0/")
 
+    def test_a_login_window_open_leaves_the_thread_due(self):
+        now = datetime.now(timezone.utc)
+        pid = self.reddit_post()
+        with self.conn.transaction():
+            MD.want(self.cur, pid)
+        browser = FakeBrowser()
+        browser.threads = [{"state": "busy", "reason": "login open"}]
+        out = self.run_pass(now + timedelta(minutes=1), browser)
+        self.assertEqual((out["fetched"], out["failed"], out.get("busy")), (0, 0, 1))
+        self.cur.execute("SELECT failures, next_at IS NOT NULL FROM discussion_threads WHERE post_id = %s", (pid,))
+        self.assertEqual(self.cur.fetchone(), (0, True))
+
     def test_a_limited_browser_is_a_failed_fetch_tried_later(self):
         now = datetime.now(timezone.utc)
         pid = self.reddit_post()

@@ -267,9 +267,13 @@ async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: An
             limiter.succeeded(host)
             return got
 
+    from insight_core.ingestion.browser import BrowserBusy
     for pid, t, at in todo:
         try:
             parsed = await D.read(t, get)
+        except BrowserBusy:   # the owner is logging in: the thread stays due, nothing failed
+            out["busy"] = out.get("busy", 0) + 1
+            continue
         except Exception as exc:  # noqa: BLE001 - one thread's failure is recorded; the pass goes on
             with database.transaction(db_url) as cur:
                 failed(cur, pid, str(exc) or type(exc).__name__, now)

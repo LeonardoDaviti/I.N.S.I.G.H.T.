@@ -607,6 +607,8 @@ export interface BrowserSessionRow {
   paused_until: string | null;
   pause_reason: string | null;
   login: { open: boolean; until: string | null; vnc: string | null };
+  /** After a pasted link: what the site's page showed (its title and address path). */
+  opened?: { title: string | null; path: string | null; logged_in: boolean };
 }
 
 export interface BrowserPace {

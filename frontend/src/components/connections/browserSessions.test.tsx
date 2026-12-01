@@ -77,6 +77,17 @@ describe('Connections → Browser sessions (issue 0293)', () => {
     expect(setBrowserFeed).toHaveBeenLastCalledWith('reddit', false);
   });
 
+  it('says what the site showed after a pasted link', async () => {
+    const open = { ...ROW, logged_in: false, account: null, login: { open: true, until: null, vnc: '/api/browser/vnc/tok/vnc.html' } };
+    const browserLoginOpen = vi.fn().mockResolvedValue({ ...open, opened: { title: 'Reddit - link expired', path: '/account/magic', logged_in: false } });
+    setup({ getBrowserSessions: vi.fn().mockResolvedValue({ ...VIEW, sites: [open] }), browserLoginOpen });
+    const region = await screen.findByRole('region', { name: 'Browser sessions' });
+    await userEvent.type(within(region).getByLabelText('Magic link or address'), 'https://www.reddit.com/account/magic?t=x');
+    await userEvent.click(within(region).getByRole('button', { name: 'open' }));
+    expect(await within(region).findByText(/Reddit: still logged out\. The window shows “Reddit - link expired” \(\/account\/magic\)/))
+      .toBeInTheDocument();
+  });
+
   it('saves the pace the API bounded', async () => {
     const setBrowserPace = vi.fn().mockResolvedValue({ gap_min: 3, gap_max: 4, budget: 2000 });
     setup({ getBrowserSessions: vi.fn().mockResolvedValue(VIEW), setBrowserPace });
