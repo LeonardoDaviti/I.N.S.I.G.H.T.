@@ -423,6 +423,20 @@ class SubredditRounds(unittest.IsolatedAsyncioTestCase):
             await self._kind(idle).fetch_latest(self.source, 50)
         self.assertEqual(idle.calls, [])
 
+    async def test_a_full_window_is_a_skip_never_a_pause(self):
+        # the pace's 10 minutes are full (2026-12-01): the round waits a tick; no pause, no error, nothing limited us
+        until = (NOW + timedelta(minutes=4)).timestamp()
+        browser = FakeBrowser(statuses=[_status()], listings=[{"state": "limited", "until": until, "reason": "window",
+                                                               "records": [], "requests": 0, "actions": 0}])
+        with self.assertRaises(KindUnavailable) as raised:
+            await self._kind(browser).fetch_latest(self.source, 50)
+        self.assertTrue(raised.exception.reason.startswith(reddit.READER_RESTING))
+        kept = self.sessions.get("reddit")
+        self.assertEqual((kept.paused_until, kept.last_error), (None, None))
+        self.clock[0] = NOW + timedelta(minutes=5)
+        later = FakeBrowser(statuses=[_status()], listings=[_listing(RECORDS)])
+        self.assertEqual(len(await self._kind(later).fetch_latest(self.source, 50)), len(RECORDS))
+
     async def test_a_login_window_open_is_a_skip_never_a_failure(self):
         browser = FakeBrowser(statuses=[_status()], listings=[{"state": "busy", "reason": "login open", "records": [],
                                                                "actions": 0, "requests": 0}])

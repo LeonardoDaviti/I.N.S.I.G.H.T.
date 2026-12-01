@@ -1,8 +1,10 @@
 """The reader's pace, per site: the one place the browser service decides whether it may act now (0293).
 
 An action is what a reader does: open a page, scroll, click. Each site's actions are spaced GAP_MIN_S..GAP_MAX_S
-apart (jittered), at most DAILY_ACTIONS a UTC day. The first 429, 403 or challenge pauses the site PAUSE_S (an hour),
-doubling on each repeat while the last pause is under a day old. The state is kept in one JSON file on the state
+apart (jittered), at most WINDOW_ACTIONS in any WINDOW_S (Reddit answered 429 twice on 2026-12-01 after ~50 actions
+in 4-5 minutes) and at most DAILY_ACTIONS a UTC day. A call needing more actions than the window has left is
+"window"-limited until it fits: never a pause, nothing limited us. The first 429, 403 or challenge pauses the site
+PAUSE_S (an hour), doubling on each repeat while the last pause is under a day old. The state is kept in one JSON file on the state
 volume, so a restart neither bursts nor forgets a pause. Every answer the service gives reads its counts here.
 """
 from __future__ import annotations
@@ -13,7 +15,7 @@ import os
 import random
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Optional
 
@@ -21,6 +23,9 @@ GAP_MIN_S = float(os.getenv("BROWSER_GAP_MIN_S", "3"))
 GAP_MAX_S = float(os.getenv("BROWSER_GAP_MAX_S", "5"))
 DAILY_ACTIONS = int(os.getenv("BROWSER_DAILY_ACTIONS", "300"))
 PAUSE_S = float(os.getenv("BROWSER_PAUSE_S", "3600"))
+WINDOW_S = float(os.getenv("BROWSER_WINDOW_S", "600"))
+WINDOW_ACTIONS = int(os.getenv("BROWSER_WINDOW_ACTIONS", "24"))
+WINDOW_WAIT_MAX_S = 60.0       # an action inside a started call waits this long for the window, else the call stops
 MAX_PAUSE_S = 7 * 86400.0
 REPEAT_WINDOW_S = 86400.0      # a limit within a day of the last pause doubles it; later, it starts over
 COUNTERS = ("actions", "requests", "renders", "limited", "challenges", "logouts", "refused")
@@ -49,6 +54,7 @@ class _Site:
     pause_s: float = 0.0
     paused_at: float = 0.0
     reason: str = ""
+    times: list = field(default_factory=list)   # the action times inside the window (kept: a restart never bursts)
 
 
 def _day(at: float) -> str:
@@ -142,19 +148,35 @@ class Pace:
 
     # ------------------------------------------------------------------ decisions
 
-    def check(self, site: str) -> None:
-        """Raises Limited when the site is paused or its day's actions are spent."""
+    def _window_until(self, state: _Site, need: int, now: float) -> float:
+        """When `need` more actions fit in the window (now, or a later epoch second)."""
+        state.times = [t for t in state.times if t > now - WINDOW_S]
+        need = max(1, min(int(need), WINDOW_ACTIONS))
+        over = len(state.times) + need - WINDOW_ACTIONS
+        return now if over <= 0 else sorted(state.times)[over - 1] + WINDOW_S
+
+    def check(self, site: str, need: int = 1) -> None:
+        """Raises Limited when the site is paused, its day's actions are spent, or `need` actions (a call's most)
+        do not fit in the window."""
         now = self.clock()
         state = self._site(site)
         if state.paused_until > now:
             raise Limited(site, state.paused_until, state.reason or "paused")
         if state.actions >= self.budget:
             raise Limited(site, _next_day(now), "budget")
+        until = self._window_until(state, need, now)
+        if until > now:
+            raise Limited(site, until, "window")
 
     async def act(self, site: str) -> None:
         """One reader action on the site: waits its gap since the last one, then counts it. Raises Limited."""
         lock = self._locks.setdefault(site, asyncio.Lock())
         async with lock:
+            now = self.clock()
+            state = self._site(site)
+            until = self._window_until(state, 1, now)
+            if now < until <= now + WINDOW_WAIT_MAX_S:
+                await self.sleep(until - now)   # the reader rests a moment; a longer rest stops the call (check)
             self.check(site)
             state = self._site(site)
             wait = state.last_at + self.rand(*self.gap) - self.clock()
@@ -164,6 +186,7 @@ class Pace:
             state = self._site(site)
             state.actions += 1
             state.last_at = self.clock()
+            state.times.append(state.last_at)
             self.recent.setdefault(site, []).append(state.last_at)
             del self.recent[site][:-50]
             self.count("actions")

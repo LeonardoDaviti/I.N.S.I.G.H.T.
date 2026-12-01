@@ -68,6 +68,7 @@ ROUND_SCROLLS = 8            # a round scrolls only while every post is new, at 
 KNOWN_IDS = 100              # the stored posts a round may stop at
 LOGGED_OUT_RECHECK = timedelta(hours=6)   # a logged-out site is asked again at most this often (or after a login)
 LOG_IN_AGAIN = f"Reddit's session is logged out: log in again in {CONNECTIONS_HINT}"
+READER_RESTING = "Reddit's reader is resting (its pace allows so many actions in 10 minutes): next read from"
 LOGIN_OPEN = "Reddit's login window is open: read after the login"
 SELF_TYPES = frozenset({"text", "multi_media"})
 # The home feed (option C, slice 5): one source per account, settings.reddit_feed = "home", read 1-2 times a day
@@ -319,6 +320,8 @@ class RedditKind(BaseKind):
         if state in ("limited", "challenged"):
             until = datetime.fromtimestamp(float(answer.get("until") or now.timestamp()), timezone.utc)
             reason = str(answer.get("reason") or state)
+            if reason == "window":   # the reader's 10 minutes are full: this round waits a tick, nothing limited us
+                raise KindUnavailable(f"{READER_RESTING} {until.strftime('%H:%M')} UTC")
             await self._record(paused_until=until, pause_reason=reason, last_error=f"{what}: {reason}")
             raise browser_mod.BrowserLimited(f"Reddit paused until {until.isoformat()} ({reason})",
                                              until=until.timestamp(), reason=reason, now=now.timestamp())

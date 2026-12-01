@@ -140,21 +140,29 @@ class Pass(_Api):
         self.cur.execute("SELECT failures, next_at IS NOT NULL FROM discussion_threads WHERE post_id = %s", (pid,))
         self.assertEqual(self.cur.fetchone(), (0, True))
 
-    def test_a_limited_browser_is_a_failed_fetch_tried_later(self):
+    def test_a_limited_browser_leaves_the_thread_due_when_reddit_opens_never_a_failure(self):
+        # 2026-12-01: three 429 pauses in a row used to end a thread for good (FAIL_STOP); a limit is Reddit's, not
+        # the thread's. Every reason (429, budget, the pace's window) defers it to `until`.
         now = datetime.now(timezone.utc)
         pid = self.reddit_post()
-        with self.conn.transaction():
-            MD.want(self.cur, pid)
-        browser = FakeBrowser(clock=lambda: now.timestamp())
-        browser.threads = [{"state": "limited", "until": now.timestamp() + 3600, "reason": "429"}]
-        out = self.run_pass(now + timedelta(minutes=1), browser)
-        self.assertEqual((out["fetched"], out["failed"]), (0, 1))
-        self.cur.execute("SELECT failures, next_at, last_error FROM discussion_threads WHERE post_id = %s", (pid,))
-        failures, nxt, error = self.cur.fetchone()
-        self.assertEqual(failures, 1)
-        self.assertIn("limited", error)
+        for reason in ("429", "budget", "window"):
+            self.cur.execute("DELETE FROM discussion_threads WHERE post_id = %s", (pid,))
+            with self.conn.transaction():
+                MD.want(self.cur, pid)
+            until = now + timedelta(hours=2)
+            browser = FakeBrowser(clock=lambda: now.timestamp())
+            browser.threads = [{"state": "limited", "until": until.timestamp(), "reason": reason}]
+            out = self.run_pass(now + timedelta(minutes=1), browser)
+            self.assertEqual((out["fetched"], out["failed"], out.get("deferred")), (0, 0, 1), reason)
+            self.cur.execute("SELECT failures, next_at, last_error FROM discussion_threads WHERE post_id = %s",
+                             (pid,))
+            failures, nxt, error = self.cur.fetchone()
+            self.assertEqual((failures, error), (0, None), reason)
+            self.assertAlmostEqual(nxt.timestamp(), until.timestamp(), delta=1)
+            again = FakeBrowser(clock=lambda: now.timestamp())
+            self.run_pass(now + timedelta(minutes=30), again)                  # still closed: Reddit not asked
+            self.assertEqual(again.calls, [], reason)
         self.assertTrue(issubclass(BrowserLimited, Exception))
-
 
 if __name__ == "__main__":
     unittest.main()

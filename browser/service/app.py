@@ -2,7 +2,7 @@
 
 A small JSON API on the compose network (no published port). Every answer carries `requests` (what the pages made)
 and `actions` (what the reader did) for this call, and `state`: ok, limited (with `until`, epoch seconds, and
-`reason`: 429, 403, challenge or budget), challenged, logged_out, busy (the site's login window is open: the
+`reason`: 429, 403, challenge, budget or window), challenged, logged_out, busy (the site's login window is open: the
 reading calls never touch it), refused or error (with the exception's class and message; its traceback logged).
 
   GET  /health                                   -> {ok, today}
@@ -198,7 +198,7 @@ async def do_listing(body: Dict[str, Any]) -> Dict[str, Any]:
     try:
         site = _site(body)
         _own_address(site, url)
-        pace.check(site.name)
+        pace.check(site.name, need=max_scrolls + 1)   # the whole round fits the window, or waits
     except guard.Refused as exc:
         pace.count("refused")
         return call.answer("refused", error=str(exc), **empty)
@@ -309,7 +309,7 @@ async def do_thread(body: Dict[str, Any]) -> Dict[str, Any]:
     try:
         site = _site(body)
         _own_address(site, url)
-        pace.check(site.name)
+        pace.check(site.name, need=max_clicks + 1)
         if not site.thread_js:
             raise guard.Refused(f"{site.name} has no thread reader")
     except guard.Refused as exc:
@@ -410,7 +410,7 @@ async def do_subscriptions(body: Dict[str, Any]) -> Dict[str, Any]:
         if not site.subscriptions:
             raise guard.Refused(f"{site.name} has no subscriptions page")
         _own_address(site, site.subscriptions)
-        pace.check(site.name)
+        pace.check(site.name, need=SUBSCRIPTION_PAGES)
     except guard.Refused as exc:
         return call.answer("refused", error=str(exc), **empty)
     except pace_mod.Limited as exc:

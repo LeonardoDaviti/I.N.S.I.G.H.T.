@@ -164,6 +164,12 @@ def failed(cur: Cursor, post_id: str, error: str, now: datetime) -> None:
                     WHERE post_id = %s""", (error[:300], FAIL_STOP, now + timedelta(hours=1), post_id))
 
 
+def deferred(cur: Cursor, post_id: str, until: datetime) -> None:
+    """The browser would not read now (Reddit paused, the day's budget spent, the pace's window full): the thread
+    stays due from `until`, nothing failed (a limit is never the thread's failure, and FAIL_STOP never ends it)."""
+    cur.execute("UPDATE discussion_threads SET next_at = GREATEST(next_at, %s) WHERE post_id = %s", (until, post_id))
+
+
 def ask_due(kept: int, asked: Optional[int]) -> bool:
     return kept >= MIN_COMMENTS and (asked is None or kept >= asked * ASK_GROWTH)
 
@@ -267,12 +273,17 @@ async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: An
             limiter.succeeded(host)
             return got
 
-    from insight_core.ingestion.browser import BrowserBusy
+    from insight_core.ingestion.browser import BrowserBusy, BrowserLimited
     for pid, t, at in todo:
         try:
             parsed = await D.read(t, get)
         except BrowserBusy:   # the owner is logging in: the thread stays due, nothing failed
             out["busy"] = out.get("busy", 0) + 1
+            continue
+        except BrowserLimited as exc:   # the browser will not read Reddit before `until`: due then, nothing failed
+            with database.transaction(db_url) as cur:
+                deferred(cur, pid, datetime.fromtimestamp(exc.until, timezone.utc))
+            out["deferred"] = out.get("deferred", 0) + 1
             continue
         except Exception as exc:  # noqa: BLE001 - one thread's failure is recorded; the pass goes on
             with database.transaction(db_url) as cur:

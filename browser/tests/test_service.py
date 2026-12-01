@@ -85,9 +85,11 @@ def remove(*names: str) -> None:
         subprocess.run(["docker", "volume", "rm", "-f", f"{name}-profiles", f"{name}-state"], capture_output=True)
 
 
-SVC = f"{TAG}-svc"          # the main service (pace at 3-5 s)
+SVC = f"{TAG}-svc"          # the main service (pace at 3-5 s; the window off: WINDOW tests it)
+SVC_ENV = ("-e", "BROWSER_WINDOW_ACTIONS=100000")
 FAST = f"{TAG}-fast"        # pace off, for the memory runs
 BUDGET = f"{TAG}-budget"    # a budget of 3 actions a day; no login
+WINDOW = f"{TAG}-window"    # a window of 2 actions in 10 minutes (the default is 24)
 
 
 def setUpModule() -> None:
@@ -98,13 +100,15 @@ def setUpModule() -> None:
        *[a for alias in ("testweb", "limitweb", "wallweb", "budgetweb", "memweb") for a in ("--network-alias", alias)],
        "-v", f"{TESTWEB}:/web:ro", "-v", f"{FIXTURE}:/fixtures/listing_records.json:ro", "-v", f"{HOME}:/fixtures/home_records.json:ro",
        "python:3.12-slim", "python3", "/web/server.py")
-    start_service(SVC)
-    start_service(FAST, "-e", "BROWSER_GAP_MIN_S=0", "-e", "BROWSER_GAP_MAX_S=0", "-e", "BROWSER_DAILY_ACTIONS=100000")
+    start_service(SVC, *SVC_ENV)
+    start_service(FAST, "-e", "BROWSER_GAP_MIN_S=0", "-e", "BROWSER_GAP_MAX_S=0", "-e", "BROWSER_DAILY_ACTIONS=100000",
+                  "-e", "BROWSER_WINDOW_ACTIONS=100000")
     start_service(BUDGET, "-e", "BROWSER_DAILY_ACTIONS=3")
+    start_service(WINDOW, "-e", "BROWSER_WINDOW_ACTIONS=2")
 
 
 def tearDownModule() -> None:
-    remove(SVC, FAST, BUDGET, WEB)
+    remove(SVC, FAST, BUDGET, WINDOW, WEB)
     subprocess.run(["docker", "network", "rm", NET], capture_output=True)
     if "BROWSER_TEST_IMAGE" not in os.environ:
         subprocess.run(["docker", "rmi", IMAGE], capture_output=True)
@@ -159,6 +163,16 @@ class B_Pace(unittest.TestCase):
         self.assertEqual((last["reason"], last["actions"]), ("budget", 0))
         self.assertEqual(call(BUDGET, "GET", "/stats")["sites"]["budgetweb"]["actions_today"], 3)
 
+    def test_a_full_window_waits_and_is_no_pause(self):
+        states = [call(WINDOW, "POST", "/render", {"url": "http://budgetweb:8000/article/plain"})
+                  for _ in range(3)]
+        self.assertEqual([s["state"] for s in states], ["ok", "ok", "limited"])
+        self.assertEqual((states[2]["reason"], states[2]["actions"]), ("window", 0))
+        self.assertGreater(states[2]["until"] - time.time(), 500)          # the first action leaves in ~10 min
+        site = call(WINDOW, "GET", "/stats")["sites"]["budgetweb"]
+        self.assertEqual((site["actions_today"], site["paused_until"]), (2, None))
+        self.assertEqual(call(WINDOW, "GET", "/stats")["today"]["limited"], 0)
+
     def test_a_challenge_is_told_and_pauses_the_site(self):
         got = call(SVC, "POST", "/render", {"url": "http://wallweb:8000/wall"})
         self.assertEqual((got["state"], got["challenged"], got["status"]), ("challenged", True, 403))
@@ -204,7 +218,7 @@ class D_Restarts(unittest.TestCase):
         for how in ("new container", "stop+start", "kill+start"):
             if how == "new container":
                 sh("docker", "rm", "-f", SVC)
-                start_service(SVC, fresh_volumes=False)
+                start_service(SVC, *SVC_ENV, fresh_volumes=False)
             else:
                 sh("docker", "stop" if how == "stop+start" else "kill", SVC)
                 sh("docker", "start", SVC)
@@ -311,7 +325,7 @@ class D_Session(unittest.TestCase):
         thread = self._mid_call()
         sh("docker", "rm", "-f", SVC)
         thread.join()
-        start_service(SVC, fresh_volumes=False)
+        start_service(SVC, *SVC_ENV, fresh_volumes=False)
         self._logged_in()
         # the same container stopped and started (the display's lock stays in its filesystem)
         thread = self._mid_call()
