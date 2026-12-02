@@ -25,3 +25,4 @@ dist-ssr
 
 # Design Studio screenshots (npm run design:shots), never committed
 .design-shots
+dist-public

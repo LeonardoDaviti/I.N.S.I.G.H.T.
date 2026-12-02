@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
@@ -14,11 +14,26 @@ function allowedHosts(mode: string): string[] {
   return (env.VITE_ALLOWED_HOSTS ?? '').split(',').map((h) => h.trim()).filter(Boolean)
 }
 
+// Showcase (0284): `vite build --mode public` points index.html at the public entry, so nothing private is imported,
+// adds noindex, takes its static files (data/news.json sample) from public-data/ and writes to dist-public/.
+const PUBLIC_ENTRY: Plugin = {
+  name: 'showcase-public-entry',
+  // 'pre': before Vite reads the page's script tags, else the private entry is bundled.
+  transformIndexHtml: {
+    order: 'pre',
+    handler: (html) =>
+      html
+        .replace('/src/main.tsx', '/src/public/main.tsx')
+        .replace('<head>', '<head>\n    <meta name="robots" content="noindex, nofollow" />'),
+  },
+}
+
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
-  plugins: [react()],
+  plugins: mode === 'public' ? [react(), PUBLIC_ENTRY] : [react()],
+  publicDir: mode === 'public' ? 'public-data' : 'public',
   // dist/.vite/manifest.json: the bundle check (scripts/bundle-check.mjs) reads the chunk graph from it.
-  build: {
+  build: mode === 'public' ? { outDir: 'dist-public' } : {
     manifest: true,
   },
   resolve: {
