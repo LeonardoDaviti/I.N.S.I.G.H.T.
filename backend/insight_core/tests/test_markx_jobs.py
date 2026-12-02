@@ -953,6 +953,83 @@ class TheSweepInTheLane(_Api):
         self.assertLess(jobs._PLAN_REST["embed_name"] - time.monotonic(), 61)
 
 
+class TheFreshLane(_Api):
+    """v10.63 (0287 R3): the lane runs the fresh planners only when tasks.fresh_stamp moved since a pass of theirs that
+    found nothing (a post inserted or updated, a story member added or closed), or FRESH_AT_LEAST after it."""
+
+    def setUp(self):
+        super().setUp()
+        jobs.FRESH_AT_LEAST = 300.0          # the base turns it off; restored by its cleanup
+        self.fresh = mock.Mock(return_value=0)
+
+    def lanes(self, n, fresh=None):
+        from insight_core.markx import tasks
+        out = None
+        with mock.patch.dict(tasks.PLANNERS, {"read": mock.Mock(return_value=0)}), \
+                mock.patch.dict(tasks.FRESH_PLANNERS, {"read": fresh or self.fresh}, clear=True):
+            for _ in range(n):
+                out = self.lane()
+        return out
+
+    def test_an_idle_lane_runs_them_once_until_something_changes(self):
+        last = self.lanes(4)
+        self.assertEqual(self.fresh.call_count, 1)
+        self.assertEqual(last["fresh"], "skipped")
+        with self.conn.transaction():
+            self.post()                                                   # a new post
+        self.assertEqual(self.lanes(2)["fresh"], "skipped")
+        self.assertEqual(self.fresh.call_count, 2)
+
+    def test_an_updated_post_wakes_them(self):
+        with self.conn.transaction():
+            pid = self.post()
+        self.lanes(2)
+        with self.conn.transaction():
+            self.cur.execute("UPDATE posts SET surfaced_at = now() WHERE id = %s", (pid,))
+        self.lanes(2)
+        self.assertEqual(self.fresh.call_count, 2)
+
+    def test_a_story_member_wakes_them(self):
+        with self.conn.transaction():
+            a, b = self.post(), self.post()
+        self.lanes(2)
+        with self.conn.transaction():
+            self.cur.execute("INSERT INTO mx_stories (first_at) VALUES (now()) RETURNING id")
+            sid = self.cur.fetchone()[0]
+            for m in (a, b):
+                self.cur.execute("INSERT INTO mx_story_posts (story_id, post_id, role, reason) "
+                                 "VALUES (%s, %s, 'member', 'test')", (sid, m))
+        self.lanes(1)
+        with self.conn.transaction():                                     # a member leaves
+            self.cur.execute("UPDATE mx_story_posts SET valid_to = now() WHERE post_id = %s", (b,))
+        self.lanes(1)
+        self.assertEqual(self.fresh.call_count, 3)
+
+    def test_a_pass_that_added_or_failed_runs_again(self):
+        busy = mock.Mock(return_value=3)
+        self.lanes(3, busy)
+        self.assertEqual(busy.call_count, 3)
+        broken = mock.Mock(side_effect=RuntimeError("boom"))
+        self.lanes(2, broken)
+        self.assertEqual(broken.call_count, 2)
+
+    def test_they_run_at_least_every_fresh_at_least(self):
+        self.lanes(2)
+        self.assertEqual(self.fresh.call_count, 1)
+        jobs._FRESH_IDLE["at"] -= jobs.FRESH_AT_LEAST                      # its five minutes are over
+        self.lanes(2)
+        self.assertEqual(self.fresh.call_count, 2)
+
+    def test_the_general_kinds_are_not_held_by_it(self):
+        from insight_core.markx import tasks
+        general = mock.Mock(return_value=1)                               # a lane kind that keeps finding work
+        with mock.patch.dict(tasks.PLANNERS, {"read": mock.Mock(return_value=0), "translate": general}), \
+                mock.patch.dict(tasks.FRESH_PLANNERS, {"read": self.fresh}, clear=True):
+            for _ in range(3):
+                self.lane()
+        self.assertEqual((self.fresh.call_count, general.call_count), (1, 3))
+
+
 class TheSweepInThePlanJob(_Api):
     """v10.60 (0287): the plan job's swept kinds (check, relate; digest at 0) rest SWEEP_REST_SECONDS, kept in the
     job's mx_jobs record (each run is a process of its own); the kinds a new post waits on never rest."""

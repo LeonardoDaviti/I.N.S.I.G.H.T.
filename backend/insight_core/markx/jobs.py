@@ -57,6 +57,12 @@ PLAN_REST_SECONDS = 60.0
 # run's uncommitted rows until the run ends
 PLANNED_BY_RUNS = ("relate", "back")
 _PLAN_REST: Dict[str, float] = {}   # kind -> monotonic time its planner rests until (this process's lane)
+# The fresh planners (tasks.FRESH_PLANNERS: a new post's first questions) run on a lane pass only when tasks.fresh_stamp
+# moved since a pass of theirs that added nothing, or FRESH_AT_LEAST after it (v10.63, 0287 R3: an idle pass is one
+# lookup). Measured on production (v10.62, 8.3 h): every pass ran them, 3,693 statements found 560 posts in all, 13.9%
+# of the database's statement time. A new post moves the stamp, so it still waits at most about LANE_EVERY.
+FRESH_AT_LEAST = 300.0           # as PLAN_EVERY: a change the stamp misses waits at most this
+_FRESH_IDLE: Dict[str, Any] = {}    # {stamp, at}: the stamp of this process's last fresh pass that found nothing
 # The sweep (v10.60, 0287): a general planner reads every post of the reading window (every post on production) to find
 # the few that a new guide, a changed text, a retry or a backfill left, while a new post's questions come from another
 # path. A swept kind whose pass added fewer than SWEEP_MIN rests SWEEP_REST_SECONDS (the lane: _PLAN_REST; the plan job,
@@ -605,6 +611,7 @@ class Jobs:
         t0, c0 = time.monotonic(), time.thread_time()
         self._begin("lane", "planning")
         out: Dict[str, Any] = {}
+        skipped = False
 
         def add(kind: str, n: int) -> None:
             if n:
@@ -618,10 +625,18 @@ class Jobs:
                 setting = tasks.reading_window(cur)
                 windows = {k: tasks.planned_window(cur, k) for k in kinds if k in tasks.WINDOWED}
                 running = decision_running(cur)
-            for kind in tasks.FRESH_PLANNERS:   # a new post's first questions, every pass
-                if kind in tasks.PLANNERS:
+                stamp = tasks.fresh_stamp(cur)
+            fresh = [k for k in tasks.FRESH_PLANNERS if k in tasks.PLANNERS]
+            idle = _FRESH_IDLE.get("stamp") == stamp and time.monotonic() - _FRESH_IDLE.get("at", 0.0) < FRESH_AT_LEAST
+            if fresh and idle:
+                skipped = True       # nothing that brings a post into their reach changed since a pass found nothing
+            else:
+                for kind in fresh:   # a new post's first questions
                     with self._planning(out, kind) as cur:
                         add(kind, tasks.FRESH_PLANNERS[kind](cur))
+                _FRESH_IDLE.clear()
+                if fresh and not any(k in out for k in fresh):   # none added and none failed: idle at this stamp
+                    _FRESH_IDLE.update(stamp=stamp, at=time.monotonic())
             now = time.monotonic()
             for kind in kinds:
                 if kind in PLANNED_BY_RUNS and running:
@@ -653,7 +668,8 @@ class Jobs:
         # 35-80 MB and the trim gives back all but 20-100 MB that the next pass reuses (no growth over 20 passes); a
         # spawned process a pass would cost ~2 CPU s (its imports) against ~0.2: the lane stays in this process
         last = {"ok": not any(isinstance(v, (dict, str)) for v in out.values()), "seconds": seconds, "cpu_s": cpu_s,
-                "added": out, "rss_mb": [None if x is None else round(x, 1) for x in (rss_before, rss_after, rss_mb())]}
+                "added": out, "rss_mb": [None if x is None else round(x, 1) for x in (rss_before, rss_after, rss_mb())],
+                "fresh": "skipped" if skipped else "ran"}
         self._finish("lane", last)
         return last
 

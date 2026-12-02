@@ -1261,6 +1261,23 @@ def fresh_since(now: Optional[datetime] = None) -> datetime:
     return (now or datetime.now(timezone.utc)) - timedelta(hours=FRESH_HOURS)
 
 
+def fresh_stamp(cur: Cursor) -> Tuple[Any, ...]:
+    """What can bring a post into the fresh planners' (FRESH_PLANNERS) reach, in two cheap reads (v10.63, 0287 R3):
+    - mx_post_stamps_seq (migration 0147): every insert or update of a post (its dates, filtered_by, text) and every
+      change of its parts, links, source or story originals takes a number from it;
+    - mx_story_posts' count and newest valid_from / valid_to: read3 asks the members of 2+-member stories.
+    With the clock a post only leaves the fresh window (fresh_sql), never enters it; answers only shrink the last posts
+    of sources with few read (plan_last_posts, which `reading` also runs). Not in the stamp, so caught by the
+    lane's FRESH_AT_LEAST: a guide or reading5 switch change, a mark removed by hand, a number taken by a transaction
+    that commits after a pass read the stamp. mx_tasks is left out: no code deletes tasks, and its status updates (the
+    worker's leases and answers, all day) never make a post plannable."""
+    cur.execute("SELECT last_value, is_called FROM mx_post_stamps_seq")
+    seq = tuple(cur.fetchone())
+    cur.execute("SELECT count(*), max(valid_from), max(valid_to) FROM mx_story_posts")
+    members = tuple(None if x is None else str(x) for x in cur.fetchone())
+    return seq + members
+
+
 def plan_fresh(cur: Cursor, kind: str, *, limit: int = PLAN_LIMIT, now: Optional[datetime] = None) -> int:
     """The fresh lane's planning for `kind` (read, entities, read3), whatever the reading window: how many were
     added. The jobs' lane runs it every pass (jobs.Jobs.lane); the general planner only when its queue runs low."""

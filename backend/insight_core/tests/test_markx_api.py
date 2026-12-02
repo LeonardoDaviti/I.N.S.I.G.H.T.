@@ -120,6 +120,9 @@ class _Api(unittest.TestCase):
         jobs.PLAN_REST_SECONDS = 0.0                             # nor within one unless it asks (PlannersRest)
         self.addCleanup(setattr, jobs, "SWEEP_REST_SECONDS", jobs.SWEEP_REST_SECONDS)
         jobs.SWEEP_REST_SECONDS = 0.0                            # the sweep's neither (TheSweep, test_markx_jobs)
+        jobs._FRESH_IDLE.clear()
+        self.addCleanup(setattr, jobs, "FRESH_AT_LEAST", jobs.FRESH_AT_LEAST)
+        jobs.FRESH_AT_LEAST = 0.0                                # the fresh lane runs every pass (TheFreshLane asks)
         if not self.plan:
             self.addCleanup(setattr, tasks, "PLANNERS", tasks.PLANNERS)
             tasks.PLANNERS = {}
