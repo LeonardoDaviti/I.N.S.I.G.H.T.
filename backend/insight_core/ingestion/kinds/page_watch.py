@@ -28,7 +28,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequ
 from insight_core.adapters.base_adapter import BaseSourceAdapter
 from insight_core.db.repo_posts import BACKLOG_KEY, PAGE_READ_KEY
 from insight_core.ingestion.http import AddressMemory, Conditional, HttpError, KindHttp
-from insight_core.ingestion.kinds import parsing, paywall
+from insight_core.ingestion.kinds import embedded_article, parsing, paywall
 from insight_core.ingestion.kinds.base import UNREADABLE, FetchedPosts, Inspection, RateLimit, Source
 from insight_core.ingestion.kinds.generic_rss import StoredUrls
 from insight_core.utils.addresses import host_of, publication_of
@@ -865,15 +865,19 @@ async def preview(http: KindHttp, url: str, prefix: Optional[str] = None,
         raise ValueError(f"The page could not be read ({reason})") from None
     candidates = found.candidates()
     fan_out = asyncio.Semaphore(PREVIEW_FAN_OUT)
+    read: Counter = Counter()   # how the candidates read: post, script (built by a script), page (no article), failed
 
     async def one(candidate: str) -> Optional[Dict[str, Any]]:
         async with fan_out:
             try:
                 page, _ = await http.get_text(candidate)
-                return post_from(page, address, candidate, found.sitemap.get(candidate))
             except Exception as exc:  # noqa: BLE001 - an unreadable page is just not shown
                 logger.debug("Page watch preview: %s skipped (%s)", candidate, exc)
+                read["failed"] += 1
                 return None
+            post = post_from(page, address, candidate, found.sitemap.get(candidate))
+            read["post" if post else "script" if embedded_article.script_rendered(page) else "page"] += 1
+            return post
 
     posts = [post for post in await asyncio.gather(*map(one, candidates[:PREVIEW_READS])) if post]
     name_titles(posts, [found.title])   # the site's name off the titles
@@ -881,9 +885,23 @@ async def preview(http: KindHttp, url: str, prefix: Optional[str] = None,
         "prefix": found.prefix,
         "found": len(candidates),
         "sitemap": bool(found.sitemap),
+        # why no item shows: none (no page under the path), script (its pages are built by a script), pages (its
+        # pages are no articles: no date, no text), failed (none could be read); None when items show
+        "why": None if posts else why_none(read, len(candidates)),
         "items": [{"url": post["url"], "title": post["title"], "published_at": iso(post["date"])}
                   for post in posts[:PREVIEW_ITEMS]],
     }
+
+
+def why_none(read: Mapping[str, int], candidates: int) -> str:
+    """Why a preview shows no article: none, script, pages or failed (the most telling first)."""
+    if not candidates:
+        return "none"
+    if read.get("script"):
+        return "script"
+    if read.get("page"):
+        return "pages"
+    return "failed"
 
 
 def is_home(url: str) -> bool:
@@ -1060,7 +1078,8 @@ class PageWatchKind(BaseSourceAdapter):
         return {url for url, pair in forms.items() if held & set(pair)}
 
     def matches(self, source: Source) -> bool:
-        return isinstance((source.get("settings") or {}).get("page_watch"), dict)
+        watch = (source.get("settings") or {}).get("page_watch")
+        return isinstance(watch, dict) and watch.get("gallery") is not True   # a gallery is kinds/gallery's
 
     async def _discover(self, source: Source) -> Discovery:
         settings = (source.get("settings") or {}).get("page_watch") or {}

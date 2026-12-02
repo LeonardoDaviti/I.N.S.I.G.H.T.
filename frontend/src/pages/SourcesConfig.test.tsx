@@ -531,11 +531,38 @@ describe('SourcesConfig', () => {
       });
 
       it('a page built with JavaScript says so and cannot be added', async () => {
-        const previewPageWatch = vi.fn().mockResolvedValue({ success: true, prefix: '/', found: 0, sitemap: false, items: [] });
+        const previewPageWatch = vi.fn().mockResolvedValue({ success: true, prefix: '/', found: 3, sitemap: false, items: [],
+          why: 'script', gallery: { found: 0, script: true, items: [] } });
         const { dialog, add } = await typePage(none(), undefined, { previewPageWatch });
         await userEvent.click(await within(dialog).findByRole('button', { name: 'Follow this page instead' }));
         expect(await within(dialog).findByText('This page\'s articles can\'t be read without a browser (it builds them with JavaScript).')).toBeInTheDocument();
         expect(add).toBeDisabled();
+      });
+
+      it('pages that are no articles say so, never blaming JavaScript', async () => {
+        const previewPageWatch = vi.fn().mockResolvedValue({ success: true, prefix: '/designs/', found: 4, sitemap: true, items: [],
+          why: 'pages', gallery: { found: 0, script: false, items: [] } });
+        const { dialog, add } = await typePage(none(), undefined, { previewPageWatch });
+        await userEvent.click(await within(dialog).findByRole('button', { name: 'Follow this page instead' }));
+        expect(await within(dialog).findByText(/aren't articles \(no date or text to read\)/)).toBeInTheDocument();
+        expect(within(dialog).queryByText(/without a browser/)).not.toBeInTheDocument();
+        expect(add).toBeDisabled();
+      });
+
+      it('a page of pictures and no articles is followed as a gallery', async () => {
+        const previewPageWatch = vi.fn().mockResolvedValue({ success: true, prefix: '/designs/', found: 4, sitemap: true, items: [],
+          why: 'pages', gallery: { found: 109, script: false, items: [
+            { url: 'https://example.org/up/2026/11/logo-a.jpg', image: 'https://example.org/up/2026/11/logo-a.jpg', caption: 'Logo A' },
+            { url: 'https://example.org/up/2026/12/logo-b.png', image: 'https://example.org/up/2026/12/logo-b.png', caption: 'Logo B' }] } });
+        const { dialog, add, addSource } = await typePage(none(), undefined, { previewPageWatch });
+        await userEvent.click(await within(dialog).findByRole('button', { name: 'Follow this page instead' }));
+        expect(await within(dialog).findByText('No articles here, but 109 pictures: following the page keeps each new one as a post.')).toBeInTheDocument();
+        expect(within(dialog).getByText('Logo A')).toBeInTheDocument();
+        expect(add).toBeEnabled();
+        await userEvent.click(add);
+        await waitFor(() => expect(addSource).toHaveBeenCalled());
+        expect(addSource.mock.calls[0][0]).toMatchObject({
+          handle_or_url: 'https://borretti.me/article/no-man-is-an-island', page_watch: { gallery: true } });
       });
     });
 

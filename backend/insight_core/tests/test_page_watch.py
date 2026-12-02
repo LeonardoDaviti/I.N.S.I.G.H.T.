@@ -466,7 +466,7 @@ class PreviewRouteTests(unittest.TestCase):
     def test_the_route_shape(self):
         status, _, body = call(main.app, "POST", "/api/sources/page-watch/preview", json_body={"url": LISTING})
         self.assertEqual(status, 200)
-        self.assertEqual(set(body), {"success", "prefix", "found", "sitemap", "items"})
+        self.assertEqual(set(body), {"success", "prefix", "found", "sitemap", "items", "why", "gallery"})
         self.assertEqual((body["success"], body["prefix"], body["found"], len(body["items"])), (True, "/news/", 6, 5))
 
     def test_an_unreadable_page_is_an_error(self):

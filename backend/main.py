@@ -1149,9 +1149,16 @@ def get_telegram_bridge():
 async def preview_page_watch(request: PageWatchPreviewRequest):
     """Following a page without a feed (issue 0028): {prefix, found (article URLs discovered),
     sitemap (some came from the sitemap), items [{url, title, published_at}]}, the first 5 read.
-    No items: the page's articles cannot be read (built with JavaScript). 400 when url is empty
-    or the page cannot be read."""
-    return {"success": True, **await page_watch.preview(FEED_FINDER_HTTP, request.url, request.prefix)}
+    No items: `why` says why (none: no page under the path; script: its pages are built by a script; pages: its
+    pages are no articles; failed). `gallery` (0299): the page's own pictures {found, script, items [{url, image,
+    caption}]}, offered as a gallery to follow when it has some. 400 when url is empty or the page cannot be read."""
+    from insight_core.ingestion import browser as browser_mod
+    from insight_core.ingestion.kinds import gallery
+
+    pages, pictures = await asyncio.gather(page_watch.preview(FEED_FINDER_HTTP, request.url, request.prefix),
+                                           gallery.preview(FEED_FINDER_HTTP, web_address(request.url, "An address "
+                                                           "is needed to follow a page"), browser_mod.configured()))
+    return {"success": True, **pages, "gallery": pictures}
 
 
 @app.get("/api/saved/source")

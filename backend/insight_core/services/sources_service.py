@@ -12,9 +12,11 @@ from insight_core.ingestion.kinds.parsing import web_address
 from insight_core.logs.core.logger_config import get_component_logger
 
 def _valid_page_watch(value: Any) -> Dict[str, Any]:
-    """settings.page_watch: {} or {"prefix": "/news/"}."""
+    """settings.page_watch: {} or {"prefix": "/news/"}, or {"gallery": true}: the page's pictures (kinds/gallery)."""
     if not isinstance(value, dict):
         raise ValueError("page_watch must be an object")
+    if value.get("gallery") is True:
+        return {"gallery": True}
     prefix = value.get("prefix")
     return {"prefix": normalise_prefix(prefix)} if prefix else {}
 

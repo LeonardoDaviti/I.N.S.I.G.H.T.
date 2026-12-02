@@ -5,12 +5,20 @@ import { Button, Dialog, DialogContent, DialogFooter, FilterChip, Input } from '
 import { SubstackHowTo, cookieValue, isSubstackUrl, useConnections, useSaveCredential } from './connections';
 import { errorMessage } from '../lib/apiError';
 import { localDateISO, toDate } from '../lib/dates';
-import { telegramBridge, type FeedFinding, type FoundFeed, type PageOffer, type PageWatchPreview } from '../services/api';
+import { telegramBridge, type FeedFinding, type FoundFeed, type PageOffer, type PageWatchPreview, type PageWatchWhy } from '../services/api';
 import BookmarkletHint from './BookmarkletHint';
 import AddSeveralSources, { type AddedSource } from './AddSeveralSources';
 import { HOMEPAGE_WARNING, sameAddress, shortAddress, siteName, withScheme } from '../lib/addresses';
 import { platformAccount, type AccountPlatform } from '../lib/platformAccount';
 import SourceJudge from './sources/SourceJudge';
+
+// Why a page shows no article (the preview's `why`): said as it is, never "needs a browser" unless it does.
+const NO_ARTICLES: Record<PageWatchWhy, string> = {
+  none: 'No pages were found under this path.',
+  script: 'This page\'s articles can\'t be read without a browser (it builds them with JavaScript).',
+  pages: 'The pages under this path aren\'t articles (no date or text to read), and the page shows no pictures to follow.',
+  failed: 'The pages under this path could not be read.',
+};
 
 interface Template {
   id: string;
@@ -240,7 +248,7 @@ interface AddSourceModalProps {
     handle_or_url: string;
     display_name: string;
     fetch_delay_seconds?: number;
-    page_watch?: { prefix: string };
+    page_watch?: { prefix?: string; gallery?: boolean };
     platform?: string;
   }) => void;
   /** Several sources were added at once: fetch them; close when all were added. */
@@ -404,12 +412,16 @@ export default function AddSourceModal({ existingAddresses = [], onClose, onAdd,
   const linked = finding?.linked ?? 0;
   const ranked = linked > 0 && offers.length > 0;
 
+  // No articles but pictures: the page is followed as a gallery, each new picture a post (0299)
+  const pictures = previewed && pageItems.length === 0 ? pagePreview?.gallery : undefined;
+  const asGallery = following && !!pictures && pictures.found > 0;
   const pageNote = !following ? null
     : !previewed ? 'Looking for articles…'
       : pagePreview?.success === false ? `Could not read this page: ${pagePreview.error ?? 'unknown error'}`
-        : pageItems.length === 0 ? 'This page\'s articles can\'t be read without a browser (it builds them with JavaScript).'
-          : `Found ${pagePreview?.found} article${pagePreview?.found === 1 ? '' : 's'} under ${pagePreview?.prefix}${pagePreview?.sitemap ? ' (from the sitemap)' : ''}`;
-  const canFollow = following && previewed && pageItems.length > 0;
+        : asGallery ? `No articles here, but ${pictures.found} picture${pictures.found === 1 ? '' : 's'}: following the page keeps each new one as a post.`
+          : pageItems.length === 0 ? NO_ARTICLES[pagePreview?.why ?? 'pages']
+            : `Found ${pagePreview?.found} article${pagePreview?.found === 1 ? '' : 's'} under ${pagePreview?.prefix}${pagePreview?.sitemap ? ' (from the sitemap)' : ''}`;
+  const canFollow = following && previewed && (pageItems.length > 0 || asGallery);
 
   // "Is this worth it?": once the finder found a feed, or page watching found the page's articles
   const judgeAddress = alreadyAdded || !findsFeed ? null
@@ -448,7 +460,8 @@ export default function AddSourceModal({ existingAddresses = [], onClose, onAdd,
       // A site's blog followed keeps the pasted address as its name ("stripe.com").
       display_name: displayName.trim() || (canFollow && followed !== address ? siteName(address) : ''),
       ...(fetchDelay ? { fetch_delay_seconds: fetchDelay } : {}),
-      ...(canFollow && pagePreview?.prefix ? { page_watch: { prefix: pagePreview.prefix } } : {}),
+      ...(asGallery ? { page_watch: { gallery: true } }
+        : canFollow && pagePreview?.prefix ? { page_watch: { prefix: pagePreview.prefix } } : {}),
       ...(selectedTemplate?.platform ? { platform: selectedTemplate.platform } : {}),
     });
 
@@ -608,6 +621,13 @@ export default function AddSourceModal({ existingAddresses = [], onClose, onAdd,
                         <span className="min-w-0 flex-1 truncate">{item.title}</span>
                         <span className="shrink-0 tabular-nums text-fg-3">{calendarDate(item.published_at)}</span>
                       </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {asGallery ? (
+                  <ul className="space-y-1" aria-label="Pictures on this page">
+                    {pictures.items.map((item) => (
+                      <li key={item.url} className="truncate text-[0.8125rem] text-fg">{item.caption || item.image}</li>
                     ))}
                   </ul>
                 ) : null}

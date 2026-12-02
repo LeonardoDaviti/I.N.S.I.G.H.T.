@@ -920,7 +920,8 @@ export interface NewSource {
   handle_or_url: string;
   display_name?: string;
   fetch_delay_seconds?: number;
-  page_watch?: { prefix: string };
+  /** a page followed: its articles under `prefix`, or with `gallery` its pictures (0299) */
+  page_watch?: { prefix?: string; gallery?: boolean };
 }
 
 export interface AddSourceResponse extends Envelope {
@@ -1198,11 +1199,25 @@ export interface FeedFinding extends Envelope {
   start?: string | null;
 }
 
+/** Why a page preview shows no article: no page under the path, pages built by a script, pages that are no
+ *  articles (no date, no text), or none could be read. */
+export type PageWatchWhy = 'none' | 'script' | 'pages' | 'failed';
+
+export interface PageGallery {
+  found: number;
+  /** the page is built by a script and was not rendered */
+  script: boolean;
+  items: { url: string; image: string; caption: string }[];
+}
+
 export interface PageWatchPreview extends Envelope {
   prefix?: string;
   found?: number;
   sitemap?: boolean;
   items?: { url: string; title: string; published_at: string | null }[];
+  why?: PageWatchWhy | null;
+  /** the page's own pictures (0299): followed as a gallery when it has no articles */
+  gallery?: PageGallery;
 }
 
 export interface PageOffer {
