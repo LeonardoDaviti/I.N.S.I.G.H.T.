@@ -614,6 +614,16 @@ class TheLimitAndTheStages(_Api):
         self.assertEqual(jobs.LIMIT, 240.0)
         self.assertLess(jobs.LIMIT, jobs.CATCH_UP_LIMIT)
 
+    def test_the_story_backfill_keeps_its_old_bar(self):
+        """v10.64: the backfill's room is measured against ROOM_LIMIT (the old 120 s), so a 100 s run holds it as before
+        and raising LIMIT does not restart it."""
+        from insight_core.markx import story_window
+        self.assertEqual(jobs.ROOM_LIMIT, 120.0)
+        self.assertIsNotNone(story_window.room(100.0, jobs.ROOM_LIMIT))
+        self.assertIsNone(story_window.room(50.0, jobs.ROOM_LIMIT))
+        source = open(decide.__file__, encoding="utf-8").read()
+        self.assertIn("mx_jobs.ROOM_LIMIT if limit is None else limit", source)
+
     def test_uploads_streaming_in_start_at_most_one_run_per_fifteen_minutes(self):
         self.assertEqual(jobs.RUN_GAP, 900.0)
         recent = {"started_at": T0 - timedelta(minutes=14), "wanted_at": T0 - timedelta(minutes=3)}

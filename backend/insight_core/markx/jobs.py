@@ -39,6 +39,10 @@ EVERY = 3600.0
 # CATCH_UP_LIMIT succeeded; the stopped runs were 49% of its CPU (443.6 of 899 CPU-s) and each decision came a
 # RUN_GAP late. 240 s is ~1.8x a run today and still under the retry's 600 s.
 LIMIT = 240.0
+# The story window's backfill steps back only after a run under story_window.ROOM_SHARE of this (decide.py). It keeps
+# the bar it had under the 120 s LIMIT (60 s): v10.64 raised LIMIT so runs stop being thrown away, not to restart
+# the backfill (held since 11-27; how far back stories are read is the owner's open decision D1).
+ROOM_LIMIT = 120.0
 CATCH_UP_LIMIT = 600.0           # a full run's, and the next run's after one stopped over its limit (`limit_for`)
 ENTITY_BUDGET = 45.0             # the entities stage's own seconds, outside LIMIT; its full pass resumes next run
 OWN_BUDGET = ("entities",)

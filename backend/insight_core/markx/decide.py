@@ -1778,7 +1778,7 @@ def run(cur: Any, *, config: Config = Config(), now: Optional[datetime] = None,
                 for i, (name, t) in enumerate(timed)}
         own = sum(s for name, s in took.items() if name in mx_jobs.OWN_BUDGET)
         held = story_window.room(at - (started if began is None else began) - own,
-                                 mx_jobs.LIMIT if limit is None else limit,
+                                 mx_jobs.ROOM_LIMIT if limit is None else limit,
                                  entities=took.get("entities"), entity_budget=entity_budget)
         counts["story_window"] = {"days": config.days, **story_window.advance(
             cur, now, waiting_old=sum(ask.waiting_old.values()),
