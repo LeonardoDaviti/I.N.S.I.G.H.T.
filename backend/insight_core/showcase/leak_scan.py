@@ -20,6 +20,7 @@ from insight_core.showcase.export import LIMITS as LENGTHS   # the title and exc
 FORBIDDEN_KEYS = frozenset({"read_at", "starred_at", "later_at", "personal", "saved_by_you", "stack", "seen", "unread",
                             "context", "quote", "sources", "source_id", "token"})
 FORBIDDEN_STRINGS = (".local/", "insight_item=", "/api/")
+from insight_core.showcase.export import secret_param   # one rule: what the export leaves out, the scan refuses
 API = "/api/"   # the server's API: a path of its own (`/api/...`) or on a host with no dot (localhost, a container);
 #                 a public page's address may hold it (image.cnbcfm.com/api/v1/image/..., the copy 2026-12-03)
 NAMED = ("name", "description", "header")
@@ -66,6 +67,8 @@ def scan(folder: Any, private_track_ids: Iterable[str] = (), private_track_names
             for bad in FORBIDDEN_STRINGS:
                 if bad in s and (bad != API or _server_api(s)):
                     hit(at, f"forbidden string {bad!r}", s)
+            if s.startswith("http") and secret_param(s):
+                hit(at, "a token-like parameter in an address", s)
             low = s.lower()
             if any(i in low for i in ids):
                 hit(at, "the private track's id", s)

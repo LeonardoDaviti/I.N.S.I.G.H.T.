@@ -25,6 +25,7 @@ into the run's record."""
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from datetime import date, datetime, timezone
@@ -67,13 +68,30 @@ def private_tracks() -> List[str]:
 
 # ---- the content rules ------------------------------------------------------------------------------------------
 
+# a query parameter whose name has a part like these carries an access token or a signature (a subscriber's share
+# link, a signed address): view_token, api_key, sig, X-Amz-Signature, session_id ...
+SECRET_PARTS = {"token", "key", "apikey", "sig", "signature", "auth", "session", "secret", "password", "jwt"}
+
+
+def secret_param(url: Any) -> bool:
+    """Whether the address carries a token-like query (or fragment) parameter."""
+    parts = urlsplit(str(url))
+    for chunk in (parts.query, parts.fragment):
+        for pair in chunk.split("&"):
+            name = pair.split("=", 1)[0] if "=" in pair else ""
+            if SECRET_PARTS & set(re.split(r"[^a-z0-9]+", name.lower())):
+                return True
+    return False
+
+
 def hidden(url: Any) -> bool:
-    """A post left out: on a `.local` host (the local bridges) or a watched page's item (`insight_item=`)."""
+    """A post left out: on a `.local` host (the local bridges), a watched page's item (`insight_item=`), or an address
+    carrying a token-like parameter (`?view_token=...`: left out, never rewritten)."""
     if not url:
         return False
     u = str(url)
     host = (urlsplit(u).hostname or "").lower()
-    return "insight_item=" in u or host == "local" or host.endswith(".local")
+    return "insight_item=" in u or host == "local" or host.endswith(".local") or secret_param(u)
 
 
 def picture(url: Any) -> Optional[str]:

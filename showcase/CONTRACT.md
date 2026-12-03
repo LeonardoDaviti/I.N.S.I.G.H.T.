@@ -13,6 +13,7 @@
 | Rule | Applies to |
 |---|---|
 | A post whose `url` host ends in `.local`, or whose url contains `insight_item=`, is **left out** | everywhere it would appear: News rows, story posts, entity posts, table posts |
+| A post whose `url` carries a token-like query parameter (a name part such as `token`, `key`, `sig`, `auth`, `session`: e.g. a subscriber's `?view_token=` share link) is **left out** | everywhere |
 | A picture on a `.local` host is left out | `thumb`, `image` |
 | `title` ≤ 200 characters (cut at a word boundary, `…` appended) | everywhere |
 | `excerpt` ≤ 280 characters, same cut | everywhere |
@@ -138,6 +139,8 @@ No article sentences (`context`) and no source list.
 **Forbidden keys** anywhere: `read_at`, `starred_at`, `later_at`, `personal`, `saved_by_you`, `stack`, `seen`, `unread`, `context`, `quote`, `sources`, `source_id`, `token`.
 
 **Forbidden strings** in any value: `.local/`, `insight_item=`, and `/api/` as a path that starts with `/api/` or sits on a host with no dot. Public addresses such as `image.cnbcfm.com/api/v1/...` are allowed.
+
+**An address with a token-like parameter** (the export's own rule) is a hit.
 
 **Keys directly inside a `fields` object** are a track's own field names (e.g. `title`, `summary`). They are not checked as forbidden keys; their values are.
 

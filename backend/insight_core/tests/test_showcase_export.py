@@ -403,6 +403,21 @@ class TheLeakScan(unittest.TestCase):
     def test_a_clean_folder_passes(self):
         self.assertEqual(self.scan(), [])     # words in content, a public /api/ address, a track's own field names
 
+    def test_an_address_with_a_token_like_parameter(self):
+        """A real case from the copy: a subscriber's share link (`?view_token=<a signed JWT>`)."""
+        self.assertEqual(len(self.plant({"rows": [{"url": "https://news.example.com/a?view_token=eyJhbGci"}]})), 1)
+        self.assertEqual(len(self.plant({"rows": [{"url": "https://s3.example.com/f?X-Amz-Signature=abc"}]})), 1)
+        for fine in ("https://example.com/a?id=1&utm_source=x", "https://example.com/?monkeys=1",
+                     "https://example.com/keynote?keyword=x"):
+            with self.subTest(url=fine):
+                self.assertEqual(self.plant({"rows": [{"url": fine}]}), [])
+
+    def test_the_export_leaves_out_a_post_with_a_token_like_parameter(self):
+        from insight_core.showcase import export as X
+        self.assertTrue(X.hidden("https://news.example.com/a?view_token=eyJhbGci"))
+        self.assertTrue(X.hidden("https://example.com/a#access_token=abc"))
+        self.assertFalse(X.hidden("https://example.com/a?page=2"))
+
     def test_each_forbidden_key_alone(self):
         for key in sorted(leak_scan.FORBIDDEN_KEYS):
             with self.subTest(key=key):
