@@ -188,8 +188,10 @@ def news_file(answer: Dict[str, Any], built_at: str) -> Dict[str, Any]:
     return {"built_at": built_at, "sections": sections, "rows": rows}
 
 
-def story_file(view: Dict[str, Any], chain: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """data/stories/<id>.json from story_view's answer and its chain."""
+def story_file(view: Dict[str, Any], chain: Optional[Dict[str, Any]],
+               published: Optional[Set[str]] = None) -> Dict[str, Any]:
+    """data/stories/<id>.json from story_view's answer and its chain. `published`: the stories with a file (News's and
+    those kept); a before/after story without one is left out, so no link leads nowhere (None: all kept)."""
     st = view.get("story") or {}
     posts = view.get("posts") or {}
     built = view.get("built") or {}
@@ -214,7 +216,7 @@ def story_file(view: Dict[str, Any], chain: Optional[Dict[str, Any]]) -> Dict[st
 
     def side(xs: Any) -> List[Dict[str, Any]]:
         return [_kept({"story": x.get("story"), "headline": x.get("headline"), "at": at(x.get("first_at"))})
-                for x in xs or [] if x.get("story")]
+                for x in xs or [] if x.get("story") and (published is None or x["story"] in published)]
     return _kept({
         "id": st.get("id"), "headline": st.get("headline"), "first_at": at(st.get("first_at")),
         "event_type": built.get("event_type"),
@@ -226,13 +228,17 @@ def story_file(view: Dict[str, Any], chain: Optional[Dict[str, Any]]) -> Dict[st
         "before": side((chain or {}).get("before")), "after": side((chain or {}).get("after"))})
 
 
-def entity_file(page: Dict[str, Any], entity_id: str, exported: Set[str]) -> Dict[str, Any]:
-    """data/entities/<id>.json from kept_full's page; `exported`: the entities with a page (its maker only then)."""
+def entity_file(page: Dict[str, Any], entity_id: str, exported: Set[str],
+                published: Optional[Set[str]] = None) -> Dict[str, Any]:
+    """data/entities/<id>.json from kept_full's page; `exported`: the entities with a page (its maker only then);
+    `published`: the stories with a file, the only ones listed (None: all)."""
     e = page.get("entity") or {}
     stories = []
     for b in page.get("stories") or []:
         if len(stories) >= ENTITY_STORIES:
             break
+        if published is not None and b.get("story") not in published:
+            continue
         ps = [p for p in (_post(x.get("title"), x.get("source"), x.get("at"), x.get("url"))
                           for x in b.get("posts") or []) if p]
         stories.append(_kept({"story": b.get("story"), "headline": b.get("headline"), "first_at": at(b.get("first_at")),
@@ -346,6 +352,7 @@ def export(cur: Any, db_url: str, out: Path, *, private: Sequence[str] = (), now
     ids = [r["story"] for r in news["rows"] if r.get("story")]
     left = {"stories": 0, "entities": 0}
     queue = _queue(ids, story_dir, STORY_AGE, time.time())
+    published = set(ids) | ({p.stem for p in story_dir.glob("*.json")} if story_dir.exists() else set())
     for n, sid in enumerate(queue):
         if clock() - t0 >= seconds / 2:
             left["stories"] = len(queue) - n
@@ -354,7 +361,7 @@ def export(cur: Any, db_url: str, out: Path, *, private: Sequence[str] = (), now
         if view is None:
             continue
         chain = graph.chain(cur, view["story"]["id"]) if graph.chain_config()["on"] else None
-        size += _write(story_dir / f"{sid}.json", story_file(view, chain))
+        size += _write(story_dir / f"{sid}.json", story_file(view, chain, published))
         written["stories"] += 1
         del view, chain
     stories = {p.stem for p in story_dir.glob("*.json")}
@@ -378,7 +385,7 @@ def export(cur: Any, db_url: str, out: Path, *, private: Sequence[str] = (), now
         body = entity_views.kept_full(cur, eid, now=now, keep=False)
         if body is None:
             continue
-        size += _write(entity_dir / f"{eid}.json", entity_file(json.loads(body), eid, exported))
+        size += _write(entity_dir / f"{eid}.json", entity_file(json.loads(body), eid, exported, stories))
         written["entities"] += 1
         del body
         _settle()   # a big entity's page (an org's: ~4 MB, +130 MB to build) never stacks on the last one's

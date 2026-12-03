@@ -262,6 +262,9 @@ class OnlyAllowListedFields(_Fixtures):
         self.assertEqual(self.asked, [("all", {"order": "ranked"})])
 
     def test_the_limits(self):
+        (self.out / "stories").mkdir(parents=True, exist_ok=True)
+        for n in range(30):                                  # the entity's stories are published (kept files)
+            (self.out / "stories" / f"s{n}.json").write_text("{}")
         self.export()
         e = self.read("entities/ent-1.json")
         self.assertEqual(len(e["stories"]), X.ENTITY_STORIES)
@@ -370,6 +373,24 @@ class RefreshesByAge(_Fixtures):
         again = self.export()
         self.assertEqual((again["written"]["stories"], again["written"]["entities"]), (0, 0))
         self.assertEqual(again["written"]["news"], 1)
+
+
+class NoLinkLeadsNowhere(unittest.TestCase):
+    """A story the Showcase has no file of is left out of an entity's stories and a story's before/after (on the copy
+    1,949 of 2,897 entity story links and all 22 chain links led to stories outside News)."""
+
+    def test_an_entity_lists_only_published_stories(self):
+        from insight_core.showcase import export as X
+        page = {"entity": {"name": "E"}, "stories": [{"story": "in", "headline": "In"}, {"story": "out", "headline": "Out"}]}
+        got = X.entity_file(page, "e", set(), {"in"})
+        self.assertEqual([s["story"] for s in got["stories"]], ["in"])
+
+    def test_a_story_chain_lists_only_published_stories(self):
+        from insight_core.showcase import export as X
+        view = {"story": {"id": "s", "headline": "S"}}
+        chain = {"before": [{"story": "in", "headline": "In"}, {"story": "out", "headline": "Out"}], "after": []}
+        got = X.story_file(view, chain, {"in", "s"})
+        self.assertEqual([x["story"] for x in got["before"]], ["in"])
 
 
 class ReadsOnly(_Fixtures):
