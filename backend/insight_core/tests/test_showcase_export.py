@@ -512,9 +512,10 @@ class TheHandshake(unittest.TestCase):
             (out / "news.json").write_text(json.dumps({"rows": [self.plant or {"title": "fine"}]}))
             if self.fail:
                 raise RuntimeError("the database went away")
-            return {"built_at": "2026-12-03T12:00:00Z", "counts": {}, "written": {}, "left": {}, "bytes": 1,
+            return {"built_at": "2026-12-03T12:00:00Z", "counts": {}, "written": {}, "left": dict(self.left), "bytes": 1,
                     "private_names": [PRIVATE_NAME]}
         self.fail = False
+        self.left = {}
 
         @contextlib.contextmanager
         def tx(url):
@@ -532,6 +533,19 @@ class TheHandshake(unittest.TestCase):
         self.assertTrue(got["ok"], got)
         self.assertEqual(json.loads((self.dir / "READY").read_text()), {"built_at": "2026-12-03T12:00:00Z", "files": 1})
         self.assertFalse((self.dir / "SCAN.json").exists())
+
+    def test_nothing_is_published_before_the_first_complete_export(self):
+        self.left = {"stories": 3, "entities": 40}       # the first catch-up
+        got = self.run_once()
+        self.assertTrue(got["ok"], got)
+        self.assertIn("waiting", got)
+        self.assertFalse((self.dir / "READY").exists())
+        self.left = {}                                   # caught up: published, and from then on every clean run
+        self.assertTrue(self.run_once()["ok"])
+        self.assertTrue((self.dir / "READY").exists() and (self.dir / "COMPLETE").exists())
+        self.left = {"stories": 0, "entities": 5}        # a later run with new entities left still publishes
+        self.run_once()
+        self.assertTrue((self.dir / "READY").exists())
 
     def test_a_hit_writes_the_scan_and_no_ready(self):
         (self.dir / "READY").write_text("{}")   # an earlier run's

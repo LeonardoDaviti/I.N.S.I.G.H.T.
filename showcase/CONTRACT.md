@@ -159,5 +159,6 @@ URLs and ids are not length-checked.
 
 - `news.json`, `tracks.json`, the issues and the tables are rebuilt every hourly run.
 - A story file is rebuilt once older than 12 h; an entity file once older than 7 days.
-- Files with no copy yet come first, within 600 s of build time per run.
+- Files with no copy yet come first, within 120 s of build time per run (the jobs run one at a time).
+- **Nothing is published until the export has completed once** (every story and entity has its file): ~2 days of hourly runs on today's data. After that every clean run publishes.
 - Links from an entity's `stories[]` or a story's `before`/`after` can point at a story with no file (only News stories are exported). Pages must show such a link without breaking when the file is missing.

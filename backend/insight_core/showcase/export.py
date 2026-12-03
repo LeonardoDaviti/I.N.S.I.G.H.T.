@@ -511,7 +511,13 @@ def run(db_url: str, *, out: Optional[Path] = None, private: Optional[Sequence[s
     if hits:
         _write(top / "SCAN.json", {"at": got["built_at"], "total": len(hits), "hits": hits[:SCAN_KEPT]})
         errors.insert(0, f"leak scan: {len(hits)} hits, deploy refused")
+    elif not (top / "COMPLETE").exists() and sum(got["left"].values()):
+        # the first catch-up (~2 days of runs): nothing is published until every story and entity has its file once,
+        # so the first readers meet no link to a page not built yet; afterwards each clean run publishes
+        record["waiting"] = "the first complete export: nothing published yet"
+        (top / "SCAN.json").unlink(missing_ok=True)
     else:
+        (top / "COMPLETE").touch()
         record["files"] = sum(1 for p in out.rglob("*") if p.is_file())
         _write(top / "READY", {"built_at": got["built_at"], "files": record["files"]})
         (top / "SCAN.json").unlink(missing_ok=True)

@@ -76,7 +76,7 @@ export interface Track {
   description?: string
   parent?: string
   weeks?: string[]
-  tables?: { kind: string; label: string; count: number }[]
+  tables?: { kind: string; label?: string; count: number }[]
 }
 
 export interface Tracks {
@@ -106,7 +106,7 @@ export interface Table {
   track: string
   kind: string
   count: number
-  fields: { name: string; label: string }[]
+  fields: { name: string; label?: string }[]
   rows: {
     name: string
     fields?: Record<string, string>

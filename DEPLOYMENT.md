@@ -470,7 +470,7 @@ headers (frontend/nginx.conf has them).
        INSIGHT_SHOWCASE_ANALYTICS_TOKEN=<web analytics token>   # optional, baked in at build
        COMPOSE_PROFILES=showcase                                   # add to an existing list with a comma
 
-   The first publish follows the first hourly export.
+   The first publish waits for the first complete export (every story and entity page built once: about 2 days of hourly runs, ~3 minutes each); the job's record says "waiting" until then.
 
 **Check it:**
 - `sudo docker logs insight-showcase` shows "published <time>";

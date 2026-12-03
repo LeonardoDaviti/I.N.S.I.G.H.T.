@@ -78,7 +78,7 @@ export function TrackPage({ id }: { id: string }) {
           <ul className="space-y-1 text-body">
             {track.tables.map((t) => (
               <li key={t.kind}>
-                <Link href={to.table(track.id, t.kind)} className="text-fg underline">{t.label}</Link>
+                <Link href={to.table(track.id, t.kind)} className="text-fg underline">{t.label || human(t.kind)}</Link>
                 <span className="ml-2 text-small text-fg-3">{t.count.toLocaleString('en')}</span>
               </li>
             ))}
@@ -142,7 +142,7 @@ export function WeekPage({ id, week }: { id: string; week: string }) {
 export function TablePage({ id, kind }: { id: string; kind: string }) {
   const { track } = useTrack(id)
   const table = useData<Table>(dataPath.table(id, kind))
-  const label = track?.tables?.find((t) => t.kind === kind)?.label ?? human(kind)
+  const label = track?.tables?.find((t) => t.kind === kind)?.label || human(kind)
   return (
     <Await loaded={table} what="table">
       {(tb) => (
@@ -157,7 +157,7 @@ export function TablePage({ id, kind }: { id: string; kind: string }) {
               <thead>
                 <tr className="border-b border-line-strong text-fg-3">
                   <th className="py-1.5 pr-3 font-medium">Name</th>
-                  {tb.fields.map((f) => <th key={f.name} className="py-1.5 pr-3 font-medium">{f.label}</th>)}
+                  {tb.fields.map((f) => <th key={f.name} className="py-1.5 pr-3 font-medium">{f.label || human(f.name)}</th>)}
                   <th className="whitespace-nowrap py-1.5 pr-3 font-medium">Last seen</th>
                   <th className="py-1.5 font-medium">Posts</th>
                 </tr>
