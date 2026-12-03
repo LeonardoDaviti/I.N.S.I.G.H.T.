@@ -10,7 +10,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Container, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from insight_core.markx import pairing
 from insight_core.utils import voice
 
@@ -160,6 +160,31 @@ def _own_start(members: Iterable[str], sp: Dict[str, Any]) -> Optional[datetime]
     return story_start(ps, story_times(ps)) if ps else None
 
 
+def nested(stories: Mapping[str, Tuple[Sequence[str], Any]], known: Container[str]) -> Dict[str, str]:
+    """{story: the story it folds into}: a story of 2+ `known` posts all of which are in one bigger story (or one of
+    the same posts with a lower id) is one News row with it, the biggest such one, followed to the outermost.
+    Without this a nested story with a lower id took the shared posts and the reader saw one storyline as two rows
+    (owner 2026-12-03, ticket 02: on the server copy five such rows, all one storyline)."""
+    m = {k: frozenset(p for p in v[0] if p in known) for k, v in stories.items()}
+    m = {k: v for k, v in m.items() if len(v) >= 2}
+    by_post: Dict[str, Set[str]] = defaultdict(set)
+    for k, v in m.items():
+        for p in v:
+            by_post[p].add(k)
+    into: Dict[str, str] = {}
+    for k in sorted(m, key=lambda k: (len(m[k]), k)):
+        holds = Counter(y for p in m[k] for y in by_post[p] if y != k)
+        best = [y for y, n in holds.items() if n == len(m[k]) and (len(m[y]) > len(m[k]) or (len(m[y]) == len(m[k]) and y < k))]
+        if best:
+            into[k] = max(best, key=lambda y: (len(m[y]), y))
+
+    def root(k: str) -> str:
+        while k in into:
+            k = into[k]
+        return k
+    return {k: root(k) for k in into}
+
+
 def rows_of(cur: Any, stories: Dict[str, Tuple[List[str], Set[str]]], since: datetime,
             only: Optional[Set[str]] = None, window: Optional[Set[str]] = None,
             first: Optional[Dict[str, Any]] = None, memo: Any = None, sources: Any = None,
@@ -181,6 +206,8 @@ def rows_of(cur: Any, stories: Dict[str, Tuple[List[str], Set[str]]], since: dat
         from insight_core.markx import graph
         joins = graph.release_groups(cur, stored)
     key_of = release_keys(joins, _window_stories(stories, sp, joins, since))
+    for sid, into in nested(stories, sp).items():   # a story wholly inside another is that one's row (ticket 02)
+        key_of[sid] = key_of.get(into, into)
     parts: Dict[str, List[str]] = defaultdict(list)
     for sid in sorted(stories):
         parts[key_of.get(sid, sid)].append(sid)

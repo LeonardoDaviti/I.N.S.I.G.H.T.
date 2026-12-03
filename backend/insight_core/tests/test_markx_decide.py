@@ -1196,5 +1196,40 @@ class Routes(unittest.TestCase):
                 self.assertEqual(call("GET", path)[0], 404, path)
 
 
+
+class GatesAndFolds(unittest.TestCase):
+    """Owner 2026-12-03 (wayfinder news-duplicates-pipeline, tickets 02 and 04): a saved page never makes a story
+    look older to Mark X's gates, and a story wholly inside another is that one's News row."""
+
+    def test_a_story_starts_at_its_first_voiced_post_when_an_old_saved_page_leads_it(self):
+        posts = {"s": post("s", "me", hours=-24 * 30, kind="saved"), "b": post("b", "x1"), "c": post("c", "x2", 1)}
+        self.assertEqual(D.gate_start(posts, ["s", "b", "c"]), T)
+        posts["s"] = post("s", "me", hours=-48, kind="saved")   # within 72 h: not background, the start
+        self.assertEqual(D.gate_start(posts, ["s", "b", "c"]), T - 48 * H)
+        only = {"s": post("s", "me", hours=-24 * 30, kind="saved"), "t": post("t", "me", kind="saved")}
+        self.assertEqual(D.gate_start(only, ["s", "t"]), T - 24 * 30 * H, "no voiced post: its earliest")
+
+    def test_the_second_pass_days_gate_reads_the_start_without_the_saved_page(self):
+        posts = {"s": post("s", "me", hours=-24 * 30, kind="saved"), "b": post("b", "x1"), "c": post("c", "x2", 1),
+                 "g": post("g", "x3", 2), "h": post("h", "x4", 3)}
+        first = D.decide(posts, {"A": story("b", "c", "s")},
+                         [(D.Question("pair:g:h", "pair", post="h", anchor="g"), v("same_event", 0.9))])
+        within = lambda a, b: abs(a - b) <= timedelta(days=14)   # noqa: E731
+        qs = D.plan_pass2(posts, first, lambda a, b: 0.95, within=within)
+        self.assertEqual([(q.type, q.story) for q in qs], [("merge", "A")], "asked: its news began with the others'")
+        self.assertEqual(qs[0].side[0], "s", "the sides keep first-post order: an asked question's text is unchanged")
+
+    def test_a_story_wholly_inside_a_bigger_one_folds_into_it(self):
+        st = lambda *ps: (list(ps), set())   # noqa: E731
+        self.assertEqual(N.nested({"s1": st("a", "b"), "s2": st("a", "b", "c"), "s3": st("x", "y")}, "abcxy"),
+                         {"s1": "s2"})
+        self.assertEqual(N.nested({"k2": st("a", "b"), "k1": st("a", "b")}, "ab"), {"k2": "k1"}, "the same posts: the lower id")
+        self.assertEqual(N.nested({"s0": st("a", "b"), "s1": st("a", "b", "c"), "s2": st("a", "b", "c", "d")}, "abcd"),
+                         {"s0": "s2", "s1": "s2"}, "to the outermost")
+        self.assertEqual(N.nested({"s1": st("a", "b", "z"), "s2": st("a", "b", "c")}, "abcz"), {}, "overlap is not nesting")
+        self.assertEqual(N.nested({"s1": st("a", "b", "z"), "s2": st("a", "b", "c")}, "abc"), {"s1": "s2"},
+                         "only the posts News reads count")
+        self.assertEqual(N.nested({"s1": st("a"), "s2": st("a", "b")}, "ab"), {}, "a one-post story is no row of its own")
+
 if __name__ == "__main__":
     unittest.main()

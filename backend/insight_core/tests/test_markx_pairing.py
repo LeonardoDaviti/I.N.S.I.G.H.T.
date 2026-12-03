@@ -130,6 +130,7 @@ class Planning(unittest.TestCase):
                     self.assertEqual([q for q in more if q not in added], new)
 
     def test_pass_two_asks_the_same_questions(self):
+        seeds_with_background = []
         for seed in range(60):
             rng = random.Random(seed)
             posts, stories, kinds, _c, _p = _world(rng)
@@ -147,11 +148,19 @@ class Planning(unittest.TestCase):
 
             def docs(pa, pb):
                 return hashlib.sha256(("".join(sorted(pa + pb))).encode()).digest()[0] < 40
+            # owner 2026-12-03 (ticket 04): the days gate reads a story's start without its background (an old saved
+            # page), on purpose unlike the legacy plan; where a story has one, the plans are compared with no days gate
+            ordered = [sorted((p for p in s["posts"] if p in posts), key=lambda p: posts[p].at) for s in first.stories(posts)]
+            background = any(ps and D.gate_start(posts, ps) != posts[ps[0]].at for ps in ordered)
+            seeds_with_background.append(background)
             for config in CONFIGS:
                 for kw in ({}, {"documents": docs}, {"within": lambda a, b: True}):
+                    if background and "within" not in kw:
+                        continue
                     old = OLD_D.plan_pass2(posts, first, cos, _old(config), **kw)
                     new = D.plan_pass2(posts, first, cos, config, **kw)
                     self.assertEqual([asdict(q) for q in new], [asdict(q) for q in old], (seed, config, kw))
+        self.assertTrue(10 <= seeds_with_background.count(False) < 60, seeds_with_background.count(False))
 
 
 # ---- the stored sources and the decision run, on a synthetic world -----------------------------------------------

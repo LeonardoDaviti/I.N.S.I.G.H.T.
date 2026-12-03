@@ -317,6 +317,18 @@ def plan_pass1(posts: Dict[str, Post], stories: Dict[str, Sequence[Member]], kin
     return out
 
 
+def gate_start(posts: Dict[str, Post], ps: Sequence[str]) -> Any:
+    """A story's start as Mark X's gates read it (pass 2's days, the event keys): its earliest post that is not
+    background (story_rules.background: a saved page more than 72 h before the first voiced post, 0263), so an old
+    saved page never makes a story look older than its news (owner 2026-12-03, ticket 04: gates only, no regroup)."""
+    from insight_core.utils.story_rules import story_start
+    obs = [posts[p] for p in ps if p in posts]
+    if not obs:
+        return None
+    got = story_start(obs, {p.id: p.at for p in obs})
+    return got if got is not None else min(p.at for p in obs)
+
+
 def plan_pass2(posts: Dict[str, Post], first_pass: Outcome,
                centroid_cos: Callable[[Sequence[str], Sequence[str]], Optional[float]],
                config: Config = Config(), within: Optional[Callable[[Any, Any], bool]] = None,
@@ -330,12 +342,14 @@ def plan_pass2(posts: Dict[str, Post], first_pass: Outcome,
     (0286: two Mark IX-made stories of one launch never met here: Inkling 2 Mini's, 31 and 7 posts)."""
     pol = config.same_story()
     within = within or pol.story_within
-    st: Dict[str, Tuple[List[str], Any, bool]] = {}
+    st: Dict[str, Tuple[List[str], Any, bool, Any]] = {}
     for s in first_pass.stories(posts):
         ps = sorted((p for p in s["posts"] if p in posts), key=lambda p: posts[p].at)
         if voices(posts, ps) < pol.min_voices:
             continue
-        st[s["story"]] = (ps, posts[ps[0]].at, s["story"] in first_pass.ix)
+        # the days gate reads the story's start without its background (gate_start); the question's sides stay in
+        # first-post order, so a question asked before keeps its text and its answer
+        st[s["story"]] = (ps, gate_start(posts, ps), s["story"] in first_pass.ix, posts[ps[0]].at)
     out, seen = [], set()
     for x in [k for k, v in st.items() if not v[2]]:
         for y, vy in st.items():
@@ -347,14 +361,14 @@ def plan_pass2(posts: Dict[str, Post], first_pass: Outcome,
             if c is None and not (documents is not None and documents(st[x][0], vy[0])):
                 continue
             seen.add(tuple(sorted([x, y])))
-            x0, y0 = sorted([x, y], key=lambda s: st[s][1])
+            x0, y0 = sorted([x, y], key=lambda s: st[s][3])
             out.append(Question(f"merge2:{x0}:{y0}", "merge", story=x0, other=y0, cos=None if c is None else round(c, 3),
                                 side=tuple(st[x0][0][:3]), side_b=tuple(st[y0][0][:3]), second=True))
     for x, y in keyed:
         if x not in st or y not in st or tuple(sorted([x, y])) in seen:
             continue
         seen.add(tuple(sorted([x, y])))
-        x0, y0 = sorted([x, y], key=lambda s: (st[s][1], s))
+        x0, y0 = sorted([x, y], key=lambda s: (st[s][3], s))
         out.append(Question(f"merge2:{x0}:{y0}", "merge", story=x0, other=y0, cos=None,
                             side=tuple(st[x0][0][:3]), side_b=tuple(st[y0][0][:3]), second=True))
     return out
@@ -1153,7 +1167,7 @@ def think(cur: Any, world: World, config: Config, ask: Ask, now: datetime) -> Tu
     if config.event_key_merges:
         from insight_core.markx import event_types
         found = {tuple(sorted(xy)) for xy in ((x, y) for x, y, _ in story_pairs)}
-        first = {k: min(world.posts[p].at for p in ps) for k, ps in multi.items() if ps}
+        first = {k: gate_start(world.posts, ps) for k, ps in multi.items() if ps}
         story_pairs += [(x, y, None) for x, y in event_types.key_pairs(cur, multi, first) if (x, y) not in found]
     q1 = plan_pass1(world.posts, world.stories, world.kinds(), world.candidates, story_pairs, config,
                     in_window=lambda a: world.posts[a].at >= world.since, copies=world.copies())
@@ -1172,7 +1186,7 @@ def think(cur: Any, world: World, config: Config, ask: Ask, now: datetime) -> Tu
     keyed: List[Tuple[str, str]] = []
     if config.event_key_merges:
         from insight_core.markx import event_types
-        firsts = {k: min(world.posts[p].at for p in ps) for k, ps in groups.items() if ps}
+        firsts = {k: gate_start(world.posts, ps) for k, ps in groups.items() if ps}
         keyed = event_types.key_pairs(cur, groups, firsts)
     q2 = plan_pass2(world.posts, p1, centroid_cos, config, documents=docs.shared if docs is not None else None,
                     keyed=keyed)
@@ -1413,7 +1427,7 @@ def connections(cur: Any, out: Outcome, ids: Dict[str, str], world: World, ask: 
     found = pairing.story_pairs(cur, config.connected(), groups, world.posts)
     if config.related_keys:   # the related layer (0286): one specific subject, any kind, a connect question
         from insight_core.markx import event_types
-        firsts = {k: world.posts[ps[0]].at for k, ps in groups.items() if ps}
+        firsts = {k: gate_start(world.posts, ps) for k, ps in groups.items() if ps}
         window = config.connected().story_window
         for x, y in event_types.key_pairs(cur, groups, firsts, days=window.days if window else 30, same_kind=False):
             found.setdefault((min(x, y), max(x, y)), 0.0)
