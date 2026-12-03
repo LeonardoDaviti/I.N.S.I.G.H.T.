@@ -90,3 +90,7 @@ action or a scoop "no official source".
 **Item filter** *(0196, built v10.18)* — a source's rule for which of its items are shown (a release, not a per-commit
 build), proposed once by the worker from the source's recent items and applied by code at store time
 (`utils/item_filter.py`, `source_filters`, `posts.filtered_by`); a hidden item is stored and kept, never deleted.
+
+**Showcase** *(0284)* — the view-only public copy of the owner's INSIGHT: content exported from the owner's server and
+read by strangers, who never reach the server itself. "Demo" and "beta" name how it is used, not what it is.
+_Avoid_: public view, public demo, public version

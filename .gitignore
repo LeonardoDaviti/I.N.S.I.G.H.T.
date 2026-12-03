@@ -43,3 +43,6 @@ briefings_export/
 plan/research/
 *.tsbuildinfo
 *.pid
+
+# wayfinder maps (may name private tracks and sources)
+.scratch/
