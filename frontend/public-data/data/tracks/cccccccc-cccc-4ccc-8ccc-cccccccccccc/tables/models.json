@@ -1,0 +1,10 @@
+{"track": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "kind": "models", "count": 3,
+ "fields": [{"name": "maker", "label": "Maker"}, {"name": "window", "label": "Context window"}, {"name": "license", "label": "License"}],
+ "rows": [
+   {"name": "Sample Model 2", "fields": {"maker": "Example Labs", "window": "128k (sample)", "license": "Sample license"},
+    "image": "https://example.com/images/sm2.png", "first_at": "2026-12-03T08:40:00Z", "last_at": "2026-12-03T11:20:00Z",
+    "posts": [{"title": "Introducing Sample Model 2", "url": "https://example.com/blog/sample-model-2", "at": "2026-12-03T08:40:00Z"}]},
+   {"name": "Placeholder Mini", "fields": {"maker": "Fictional Corp"}, "first_at": "2026-12-01T10:00:00Z", "last_at": "2026-12-02T12:00:00Z",
+    "posts": [{"title": "Ten sample models compared", "url": "https://example.org/blog/ten-models", "at": "2026-12-02T12:00:00Z"}]},
+   {"name": "Sample Model 1", "fields": {"maker": "Example Labs", "window": "32k (sample)"}, "first_at": "2026-10-01T00:00:00Z", "last_at": "2026-10-03T00:00:00Z"}
+ ]}

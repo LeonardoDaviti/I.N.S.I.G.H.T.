@@ -1,0 +1,6 @@
+{"track": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "week": {"start": "2026-11-30", "end": "2026-12-06"},
+ "points": [{"text": "Example Labs released Sample Model 2 (sample point)."}, {"text": "Two fictional models were compared by an example blog (sample point)."}],
+ "sections": [{"kind": "models", "header": "New models", "about": "Models first seen this week.",
+               "things": [{"name": "Sample Model 2", "fields": {"maker": "Example Labs", "window": "128k (sample)"},
+                           "posts": [{"title": "Introducing Sample Model 2", "url": "https://example.com/blog/sample-model-2", "at": "2026-12-03T08:40:00Z"}]},
+                          {"name": "Placeholder Mini", "fields": {"maker": "Fictional Corp"}}]}]}

@@ -46,3 +46,6 @@ plan/research/
 
 # wayfinder maps (may name private tracks and sources)
 .scratch/
+
+# Issue 0284: the Showcase public build's sample data (fake rows in the data contract's shape) is code, not data
+!frontend/public-data/data/**/*.json

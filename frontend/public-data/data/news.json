@@ -1,0 +1,66 @@
+{
+  "built_at": "2026-12-03T12:00:00Z",
+  "sections": [
+    {"title": "Today", "rows": ["0a000001-0000-4000-8000-000000000001", "0a000001-0000-4000-8000-000000000002", "0a000001-0000-4000-8000-000000000003"]},
+    {"title": "This week", "rows": ["0a000001-0000-4000-8000-000000000004", "0a000001-0000-4000-8000-000000000005"]}
+  ],
+  "rows": [
+    {
+      "id": "0a000001-0000-4000-8000-000000000001",
+      "story": "11111111-1111-4111-8111-111111111111",
+      "title": "Example Labs releases Sample Model 2 with a longer context window",
+      "excerpt": "Sample text: the fictional lab says its new model reads longer documents and answers faster. Nothing here is real; this row only shows how a News row with a story looks.",
+      "url": "https://example.com/news/sample-model-2",
+      "source": "Example Daily",
+      "platform": "rss",
+      "published_at": "2026-12-03T09:15:00Z",
+      "thumb": "https://example.com/images/sample-model-2.jpg",
+      "voices": 3,
+      "first_at": "2026-12-03T08:40:00Z",
+      "posts": [
+        {"title": "Sample Model 2 is out: first impressions", "source": "Placeholder Weekly", "at": "2026-12-03T10:02:00Z", "url": "https://example.org/sample-model-2-impressions"},
+        {"title": "Discussion: is a longer context worth it?", "source": "Example Forum", "at": "2026-12-03T11:20:00Z", "url": "https://example.net/thread/12345"}
+      ]
+    },
+    {
+      "id": "0a000001-0000-4000-8000-000000000002",
+      "story": "22222222-2222-4222-8222-222222222222",
+      "title": "Fictional Corp agrees to buy a small tooling startup",
+      "excerpt": "Sample text: a made-up deal between two made-up companies, used to show a second story.",
+      "url": "https://example.com/news/fictional-corp-deal",
+      "source": "Placeholder Weekly",
+      "platform": "web",
+      "published_at": "2026-12-03T07:30:00Z",
+      "voices": 2,
+      "first_at": "2026-12-03T07:30:00Z"
+    },
+    {
+      "id": "0a000001-0000-4000-8000-000000000003",
+      "title": "A row with no story page opens the original directly",
+      "excerpt": "Sample text: when a row has no story, its title links to the publisher.",
+      "url": "https://example.org/blog/no-story-row",
+      "source": "Example Blog",
+      "platform": "rss",
+      "published_at": "2026-12-02T18:05:00Z",
+      "voices": 1
+    },
+    {
+      "id": "0a000001-0000-4000-8000-000000000004",
+      "title": "A video post from an example channel",
+      "url": "https://example.com/watch/abc",
+      "source": "Example Channel",
+      "platform": "youtube",
+      "published_at": "2026-11-30T14:00:00Z"
+    },
+    {
+      "id": "0a000001-0000-4000-8000-000000000005",
+      "title": "A long sample headline that keeps going to check how a title wraps on a narrow phone screen without breaking the layout of the row",
+      "excerpt": "Sample text with a long unbroken string: https://example.com/a/very/long/path/that/should/wrap/somewhere/instead/of/overflowing/the/page/width",
+      "url": "https://example.net/long",
+      "source": "Example Daily",
+      "platform": "rss",
+      "published_at": "2026-11-29T08:00:00Z",
+      "voices": 1
+    }
+  ]
+}

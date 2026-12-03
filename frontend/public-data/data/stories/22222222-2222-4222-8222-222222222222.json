@@ -1,0 +1,15 @@
+{
+  "id": "22222222-2222-4222-8222-222222222222",
+  "headline": "Fictional Corp agrees to buy a small tooling startup",
+  "first_at": "2026-12-03T07:30:00Z",
+  "event_type": "deal",
+  "things": [
+    {"id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "name": "Example Labs", "type": "organization"}
+  ],
+  "posts": [
+    {"id": "0b000001-0000-4000-8000-000000000005", "title": "Fictional Corp agrees to buy a small tooling startup", "source": "Placeholder Weekly", "at": "2026-12-03T07:30:00Z", "url": "https://example.com/news/fictional-corp-deal", "label": "original"},
+    {"id": "0b000001-0000-4000-8000-000000000006", "title": "What the deal means for example users", "source": "Example Daily", "at": "2026-12-03T09:00:00Z", "url": "https://example.com/news/deal-analysis", "label": "reaction"}
+  ],
+  "facts": ["Fictional Corp will buy the startup (sample fact)."],
+  "before": [{"story": "11111111-1111-4111-8111-111111111111", "headline": "Example Labs releases Sample Model 2 with a longer context window", "at": "2026-12-03T08:40:00Z"}]
+}

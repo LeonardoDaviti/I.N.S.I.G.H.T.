@@ -1,0 +1,26 @@
+{
+  "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "name": "Sample Model 2",
+  "type": "model",
+  "maker": {"id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "name": "Example Labs"},
+  "aliases": ["SM2", "Sample-2"],
+  "addresses": ["https://example.com/models/sample-model-2"],
+  "brief": [
+    {"text": "A fictional language model used as sample data.", "note": "sample"},
+    {"text": "Released on 3 Dec 2026 with a longer context window."}
+  ],
+  "stories": [
+    {"story": "11111111-1111-4111-8111-111111111111", "headline": "Example Labs releases Sample Model 2 with a longer context window", "first_at": "2026-12-03T08:40:00Z", "voices": 3, "posts_total": 4,
+     "posts": [
+       {"title": "Introducing Sample Model 2", "source": "Example Labs blog", "at": "2026-12-03T08:40:00Z", "url": "https://example.com/blog/sample-model-2"},
+       {"title": "Sample Model 2 is out: first impressions", "source": "Placeholder Weekly", "at": "2026-12-03T10:02:00Z", "url": "https://example.org/sample-model-2-impressions"}
+     ]}
+  ],
+  "mentions": [
+    {"title": "Ten sample models compared", "source": "Example Blog", "at": "2026-12-02T12:00:00Z", "url": "https://example.org/blog/ten-models"}
+  ],
+  "timeline": [
+    {"at": "2026-10-01T00:00:00Z", "name": "Sample Model 1", "kind": "earlier version"},
+    {"at": "2026-12-03T08:40:00Z", "name": "Sample Model 2", "kind": "release"}
+  ]
+}

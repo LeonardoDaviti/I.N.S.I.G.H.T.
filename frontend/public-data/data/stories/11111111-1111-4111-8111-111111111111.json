@@ -1,0 +1,21 @@
+{
+  "id": "11111111-1111-4111-8111-111111111111",
+  "headline": "Example Labs releases Sample Model 2 with a longer context window",
+  "first_at": "2026-12-03T08:40:00Z",
+  "event_type": "release",
+  "things": [
+    {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Sample Model 2", "type": "model", "role": "released"},
+    {"id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "name": "Example Labs", "type": "organization", "role": "maker"}
+  ],
+  "posts": [
+    {"id": "0b000001-0000-4000-8000-000000000001", "title": "Introducing Sample Model 2", "source": "Example Labs blog", "at": "2026-12-03T08:40:00Z", "url": "https://example.com/blog/sample-model-2", "label": "original"},
+    {"id": "0b000001-0000-4000-8000-000000000002", "title": "Example Labs releases Sample Model 2 with a longer context window", "source": "Example Daily", "at": "2026-12-03T09:15:00Z", "url": "https://example.com/news/sample-model-2", "byline": "A. Writer", "label": "report"},
+    {"id": "0b000001-0000-4000-8000-000000000003", "title": "Sample Model 2 is out: first impressions", "source": "Placeholder Weekly", "at": "2026-12-03T10:02:00Z", "url": "https://example.org/sample-model-2-impressions", "label": "reaction"},
+    {"id": "0b000001-0000-4000-8000-000000000004", "title": "Discussion: is a longer context worth it?", "source": "Example Forum", "at": "2026-12-03T11:20:00Z", "url": "https://example.net/thread/12345"}
+  ],
+  "original": {"title": "Introducing Sample Model 2", "source": "Example Labs blog", "at": "2026-12-03T08:40:00Z", "url": "https://example.com/blog/sample-model-2", "excerpt": "Sample text: the fictional announcement, cut to a short excerpt."},
+  "facts": ["Sample Model 2 reads documents four times longer than the first version (sample fact).", "It is available today to example users (sample fact)."],
+  "claims": ["Example Labs says it is the fastest model of its size (sample claim)."],
+  "opinions": ["One reviewer finds the longer context useful for reading reports (sample opinion)."],
+  "after": [{"story": "22222222-2222-4222-8222-222222222222", "headline": "Fictional Corp agrees to buy a small tooling startup", "at": "2026-12-03T07:30:00Z"}]
+}
