@@ -53,10 +53,8 @@ export default {
     const path = new URL(request.url).pathname;
     if (path === "/go") return go(request, env);
     if (path === "/feedback") return feedback(request, env);
-    const asset = await env.ASSETS.fetch(request);
-    // a data file that isn't there is a 404, never the single-page fallback's index.html
-    if (path.startsWith("/data/") && !(asset.headers.get("Content-Type") || "").includes("json"))
-      return answer("Not in the Showcase.", 404);
-    return asset;
+    // /data/* never reaches the Worker (wrangler.toml): a missing data file may come back as the single-page
+    // fallback's index.html, and the pages' loader reads any non-JSON answer as missing
+    return env.ASSETS.fetch(request);
   },
 };

@@ -64,10 +64,3 @@ test("every other path is a static asset", async () => {
   assert.equal(await r.text(), "asset");
 });
 
-test("a missing data file is a 404, not the app shell", async () => {
-  const shell = { DB: fakeDb(), ASSETS: { fetch: async () => new Response("<html>", { headers: { "Content-Type": "text/html" } }) } };
-  const r = await worker.fetch(new Request("https://s.dev/data/stories/nope.json"), shell);
-  assert.equal(r.status, 404);
-  const json = { DB: fakeDb(), ASSETS: { fetch: async () => new Response("{}", { headers: { "Content-Type": "application/json" } }) } };
-  assert.equal((await worker.fetch(new Request("https://s.dev/data/news.json"), json)).status, 200);
-});
