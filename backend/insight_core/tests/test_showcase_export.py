@@ -67,8 +67,8 @@ def _story_view(sid, posts):
             "members": [{"post": p, "member": True, "label": "original" if p == "m1" else "reaction", "mine": {"a": 1},
                          "facts": [], "claims": [], "by": "haiku"} for p in posts],
             "counts": {"members": len(posts)},
-            "posts": {p: {"id": p, "title": LONG if p == "m1" else f"Title {p}", "source": "Site", "kind": "site",
-                          "at": NOW.isoformat(), "url": u, "byline": {"author": "@alice", "via": "Feed", "quoting": None}}
+            "posts": {p: {"id": p, "title": LONG if p == "m1" else f"Title {p}", "source": "Saved" if p == "m4" else "Site",
+                          "kind": "site", "at": NOW.isoformat(), "url": u, "byline": {"author": "@alice", "via": "Feed", "quoting": None}}
                       for p, u in posts.items()}}
 
 
@@ -136,7 +136,8 @@ class _Fixtures(unittest.TestCase):
                       _row(5, "story-gone")]                                              # no story page
         self.views = {"story-1": _story_view("story-1", {"m1": "https://site.example/m1",
                                                          "m2": "https://telegram.local/c/2",
-                                                         "m3": "https://w.example/f.xml?insight_item=3"}),
+                                                         "m3": "https://w.example/f.xml?insight_item=3",
+                                                         "m4": "https://www.saved.example/page"}),
                       "story-3": _story_view("story-3", {"m1": "https://nitter.local/x/status/3"})}
         self.kept_full = mock.Mock(side_effect=lambda cur, eid, **kw: json.dumps(_entity_page(eid)).encode())
         patches = [
@@ -291,7 +292,7 @@ class TheContentRules(_Fixtures):
     def test_a_bridge_post_is_left_out(self):
         self.assertNotIn(".local", self.blob)
         self.assertNotIn("row-2", [r["id"] for r in self.news["rows"]])        # its lead on nitter.local
-        self.assertEqual([p["id"] for p in self.read("stories/story-1.json")["posts"]], ["m1"])
+        self.assertEqual([p["id"] for p in self.read("stories/story-1.json")["posts"]], ["m1", "m4"])   # m4: a saved page, public
         self.assertEqual(self.read("stories/story-3.json")["posts"], [])      # no post left: headline and names
         self.assertNotIn("original", self.read("stories/story-3.json"))
 
@@ -314,6 +315,10 @@ class TheContentRules(_Fixtures):
         self.assertEqual(row["platform"], "web")
         self.assertEqual(row["source"], "@alice")
         self.assertNotIn("saved", json.dumps(self.news))
+        for p in (self.out / "stories").glob("*.json"):   # a saved story post is named by its site, never "Saved"
+            self.assertNotIn('"source":"Saved"', p.read_text())
+        posts = self.read("stories/story-1.json")["posts"]
+        self.assertIn("saved.example", [x.get("source") for x in posts])   # the saved post, named by its site
 
     def test_the_private_track_and_its_own_are_absent(self):
         tracks = self.read("tracks.json")["tracks"]
@@ -448,8 +453,27 @@ class TheLeakScan(unittest.TestCase):
         for value in ("https://nitter.local/a/status/1", "https://w.example/f.xml?insight_item=1", "/api/media?u=1",
                       "http://localhost:8000/api/news"):
             with self.subTest(value=value):
-                self.assertEqual(len(self.plant({"rows": [{"url": value}]})), 1)
+                self.assertGreaterEqual(len(self.plant({"rows": [{"url": value}]})), 1)   # a private host trips 2 rules
         self.assertEqual(len(self.plant({"rows": [{"fields": {"name": "x.local/y"}}]})), 1)   # a field's value
+
+    def test_an_address_on_a_private_host(self):
+        for value in ("http://192.168.1.5/x", "https://box.tail1a2b.ts.net/a", "http://insight-backend:8000/",
+                      "https://nas.lan/share"):
+            with self.subTest(value=value):
+                self.assertGreaterEqual(len(self.plant({"rows": [{"url": value}]})), 1)
+
+    def test_the_export_hides_private_hosts_and_names_saved_pages_by_site(self):
+        from insight_core.showcase import export as X
+        for u in ("http://localhost:8000/x", "http://10.0.0.2/", "https://box.tail1a2b.ts.net/a", "javascript:alert(1)",
+                  "https://youtu.be/abc?si=share"):
+            with self.subTest(url=u):
+                self.assertTrue(X.hidden(u))
+        self.assertFalse(X.hidden("https://example.com/a?simple=1"))
+        self.assertEqual(X.source_of("Saved", "https://www.example.com/p"), "example.com")
+        self.assertEqual(X.source_of("The Verge", "https://theverge.com/x"), "The Verge")
+        got = X._thing({"fields": {"name": {"shown": "N"}, "link": {"shown": "http://162.244.32.61/"},
+                                   "home": {"shown": "https://example.com"}}})
+        self.assertEqual(got["fields"], {"home": "https://example.com"})   # a link field it would hide: left out
 
     def test_the_private_track(self):
         self.assertEqual(len(self.plant({"tracks": [{"parent": PRIVATE}]})), 1)

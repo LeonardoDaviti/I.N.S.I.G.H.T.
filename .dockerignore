@@ -1,0 +1,9 @@
+# Only the Showcase image (showcase/Dockerfile) builds from the repository root: send it the frontend source and
+# showcase/, nothing else (never .env, plan/, backups or the backend).
+*
+!frontend
+!showcase
+frontend/node_modules
+frontend/dist
+frontend/dist-public
+frontend/**/*.log

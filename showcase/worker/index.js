@@ -18,7 +18,18 @@ export function target(raw) {
   return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
 }
 
+// A request made from the Showcase's own pages: the browser's Sec-Fetch-Site, else the Referer/Origin's host. /go
+// and /feedback answer nothing else, so the counter is never an open redirect for links made elsewhere (phishing
+// through this address) and the tables only fill from real readers.
+export function fromOurPages(request) {
+  const site = request.headers.get("Sec-Fetch-Site");
+  if (site) return site === "same-origin";
+  const from = request.headers.get("Origin") || request.headers.get("Referer");
+  try { return !!from && new URL(from).host === new URL(request.url).host; } catch { return false; }
+}
+
 async function go(request, env) {
+  if (!fromOurPages(request)) return answer("Open links from the Showcase's pages.", 403);
   const to = target(new URL(request.url).searchParams.get("u"));
   if (!to) return answer("Not a link this page can open.", 400);
   try {
@@ -31,6 +42,7 @@ async function go(request, env) {
 
 async function feedback(request, env) {
   if (request.method !== "POST") return answer("Send feedback from the form.", 405, { Allow: "POST" });
+  if (!fromOurPages(request)) return answer("Send feedback from the Showcase's pages.", 403);
   const length = Number(request.headers.get("Content-Length") || "0");
   if (length > MAX_TEXT * 4 + 1024) return answer("Too long.", 413);
   let text = "";

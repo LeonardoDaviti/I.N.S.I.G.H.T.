@@ -73,6 +73,12 @@ export function outHref(url: string): string {
   return GO ? `/go?u=${encodeURIComponent(url)}` : url
 }
 
+/** An outbound link's rel: through /go it keeps its Referer (the counter answers only the Showcase's own pages, and its
+ * redirect sends no referrer on to the publisher); a direct link sends none. */
+export function outRel(): string {
+  return GO ? 'noopener' : 'noopener noreferrer'
+}
+
 export function fmtDate(iso?: string): string {
   if (!iso) return ''
   const d = new Date(iso)

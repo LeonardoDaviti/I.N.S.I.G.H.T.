@@ -14,6 +14,9 @@
 |---|---|
 | A post whose `url` host ends in `.local`, or whose url contains `insight_item=`, is **left out** | everywhere it would appear: News rows, story posts, entity posts, table posts |
 | A post whose `url` carries a token-like query parameter (a name part such as `token`, `key`, `sig`, `auth`, `session`: e.g. a subscriber's `?view_token=` share link) is **left out** | everywhere |
+| A post whose `url` is not http(s), or is on a private host (no dot, an IP address, `.local`, `.internal`, `.lan`, `.home`, `.ts.net`), is left out | everywhere |
+| A track field value that is such an address, or carries a token-like parameter, is left out of its row | issues, tables |
+| A page the owner saved by hand (source "Saved") is named by its site (`example.com`) | every `source` |
 | A picture on a `.local` host is left out | `thumb`, `image` |
 | `title` ≤ 200 characters (cut at a word boundary, `…` appended) | everywhere |
 | `excerpt` ≤ 280 characters, same cut | everywhere |
@@ -140,7 +143,7 @@ No article sentences (`context`) and no source list.
 
 **Forbidden strings** in any value: `.local/`, `insight_item=`, and `/api/` as a path that starts with `/api/` or sits on a host with no dot. Public addresses such as `image.cnbcfm.com/api/v1/...` are allowed.
 
-**An address with a token-like parameter** (the export's own rule) is a hit.
+**An address with a token-like parameter, or on a private host** (the export's own rules) is a hit. The scan also knows the private tracks' sub-tracks. A track made private later has its folder removed by the next export: the one deletion.
 
 **Keys directly inside a `fields` object** are a track's own field names (e.g. `title`, `summary`). They are not checked as forbidden keys; their values are.
 

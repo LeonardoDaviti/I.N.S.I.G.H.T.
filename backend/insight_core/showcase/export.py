@@ -43,7 +43,10 @@ ENTITY_STORY_POSTS = 3     # and each story's posts
 ENTITY_MENTIONS = 10       # its posts outside its stories
 WEEKS = 4                  # a track's latest week issues
 TABLE_ROWS = 500           # a table's newest rows
-SECONDS = 600.0            # the stories' and entities' build time a run, at most (the rest: the next run)
+# the stories' and entities' build time a run, at most (the rest: the next run). The jobs run one at a time, so the
+# export holds up decide and the other Mark X jobs while it runs: 120 s keeps a run to ~3 min with News and the tracks
+# (the copy: ~50 s for them); the first catch-up (~6,400 entities at ~1 s) then takes ~2 days of hourly runs.
+SECONDS = 120.0
 STORY_AGE = 12 * 3600.0    # a story file is rebuilt once older than this (News itself is rebuilt every run)
 ENTITY_AGE = 7 * 86400.0   # an entity file once older than this (a beta: an entity page may lag a week)
 SCAN_KEPT = 50             # the leak scan's hits kept in SCAN.json
@@ -70,7 +73,8 @@ def private_tracks() -> List[str]:
 
 # a query parameter whose name has a part like these carries an access token or a signature (a subscriber's share
 # link, a signed address): view_token, api_key, sig, X-Amz-Signature, session_id ...
-SECRET_PARTS = {"token", "key", "apikey", "sig", "signature", "auth", "session", "secret", "password", "jwt"}
+SECRET_PARTS = {"token", "key", "apikey", "sig", "signature", "auth", "session", "secret", "password", "jwt",
+                "si"}   # si: a YouTube/Spotify share id, which ties the link to the account that shared it
 
 
 def secret_param(url: Any) -> bool:
@@ -84,14 +88,43 @@ def secret_param(url: Any) -> bool:
     return False
 
 
+PRIVATE_SUFFIXES = (".local", ".internal", ".lan", ".home", ".ts.net", ".localhost")
+
+
+def private_host(host: str) -> bool:
+    """A host only the owner's network reaches: no dot (localhost, a docker service), an IP address, or a private
+    suffix (the local bridges' .local, a Tailscale .ts.net name ...)."""
+    host = host.lower().strip("[]")
+    if not host or "." not in host or host.endswith(PRIVATE_SUFFIXES):
+        return True
+    return bool(re.fullmatch(r"[0-9.]+|[0-9a-f:]+", host))
+
+
 def hidden(url: Any) -> bool:
-    """A post left out: on a `.local` host (the local bridges), a watched page's item (`insight_item=`), or an address
-    carrying a token-like parameter (`?view_token=...`: left out, never rewritten)."""
+    """A post left out: not an http(s) address, on a private host (the local bridges' `.local`, localhost, an IP, a
+    Tailscale name), a watched page's item (`insight_item=`), or an address carrying a token-like parameter
+    (`?view_token=...`): left out, never rewritten."""
     if not url:
         return False
     u = str(url)
-    host = (urlsplit(u).hostname or "").lower()
-    return "insight_item=" in u or host == "local" or host.endswith(".local") or secret_param(u)
+    if not u.startswith(("https://", "http://")):
+        return True
+    return "insight_item=" in u or private_host(urlsplit(u).hostname or "") or secret_param(u)
+
+
+def _hidden_value(v: Any) -> bool:
+    """A field's shown value that is an address the export would hide (a private host, a token, not http(s))."""
+    return isinstance(v, str) and "://" in v[:12] and hidden(v)
+
+
+def source_of(source: Any, url: Any) -> Optional[str]:
+    """A post's source name as published: a page the owner saved by hand comes in as the source "Saved" (the Saved
+    source's handle), which would mark it saved by the owner; it is named by its site instead (example.com)."""
+    name = str(source or "").strip()
+    if name and name.casefold() != "saved":
+        return name
+    host = (urlsplit(str(url or "")).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else (host or None)
 
 
 def picture(url: Any) -> Optional[str]:
@@ -148,7 +181,7 @@ def _post(title: Any, source: Any, when: Any, url: Any) -> Optional[Dict[str, An
     """A post as a line ({title, source, at, url}), or None when it is left out."""
     if hidden(url):
         return None
-    return _kept({"title": cut(title, TITLE_MAX), "source": source, "at": at(when), "url": url})
+    return _kept({"title": cut(title, TITLE_MAX), "source": source_of(source, url), "at": at(when), "url": url})
 
 
 def _byline(b: Any) -> Optional[str]:
@@ -176,7 +209,7 @@ def news_file(answer: Dict[str, Any], built_at: str) -> Dict[str, Any]:
         rows.append(_kept({
             "id": str(story.get("id") or i.get("id")), "story": (news.get("markx") or {}).get("story"),
             "title": cut(i.get("title"), TITLE_MAX), "excerpt": cut(i.get("excerpt"), EXCERPT_MAX), "url": i.get("url"),
-            "source": i.get("source_display_name"), "platform": platform(i.get("platform")),
+            "source": source_of(i.get("source_display_name"), i.get("url")), "platform": platform(i.get("platform")),
             "published_at": at(i.get("published_at")), "thumb": picture(i.get("media_thumb")),
             "voices": story.get("voices"), "first_at": at(news.get("first_at")), "posts": others}))
     shown = {r["id"] for r in rows}
@@ -201,7 +234,7 @@ def story_file(view: Dict[str, Any], chain: Optional[Dict[str, Any]],
         p = posts.get(m.get("post")) or {}
         if not p or hidden(p.get("url")):
             continue
-        lines.append(_kept({"id": p.get("id"), "title": cut(p.get("title"), TITLE_MAX), "source": p.get("source"),
+        lines.append(_kept({"id": p.get("id"), "title": cut(p.get("title"), TITLE_MAX), "source": source_of(p.get("source"), p.get("url")),
                             "at": at(p.get("at")), "url": p.get("url"), "byline": _byline(p.get("byline")),
                             "label": m.get("label")}))
     told = sheet.get("original") or {}
@@ -210,7 +243,7 @@ def story_file(view: Dict[str, Any], chain: Optional[Dict[str, Any]],
     o = posts.get(pick) or {}
     original = None
     if o and not hidden(o.get("url")):
-        original = _kept({"title": cut(o.get("title"), TITLE_MAX), "source": o.get("source"), "at": at(o.get("at")),
+        original = _kept({"title": cut(o.get("title"), TITLE_MAX), "source": source_of(o.get("source"), o.get("url")), "at": at(o.get("at")),
                           "url": o.get("url"),
                           "excerpt": cut(told.get("text"), EXCERPT_MAX) if pick == told.get("post") else None})
 
@@ -279,7 +312,8 @@ def _thing(t: Dict[str, Any]) -> Dict[str, Any]:
     name_key = "name" if "name" in fields else next(iter(fields), None)
     return _kept({"name": fields[name_key].get("shown") if name_key else None,
                   "fields": {k: cut(v["shown"], LIMITS[k]) if k in LIMITS else v["shown"]   # a "title" field too
-                             for k, v in fields.items() if k != name_key and v.get("shown") is not None},
+                             for k, v in fields.items() if k != name_key and v.get("shown") is not None
+                             and not _hidden_value(v["shown"])},   # a link field the export would hide: left out
                   "image": picture((t.get("image") or {}).get("url")),
                   "first_at": at(t.get("first_at")), "last_at": at(t.get("last_at")),
                   "posts": [_kept({"title": cut(p.get("title"), TITLE_MAX), "url": p.get("url"), "at": at(p.get("at"))})
@@ -393,9 +427,16 @@ def export(cur: Any, db_url: str, out: Path, *, private: Sequence[str] = (), now
     # the tracks but the private ones and theirs
     private_ids = {p.lower() for p in private}
     every = tracks.described(cur)
-    names = [t["name"] for t in every if str(t["folder_id"]).lower() in private_ids and t.get("name")]
-    shown = [t for t in every if str(t["folder_id"]).lower() not in private_ids
-             and str(t.get("parent_id") or "").lower() not in private_ids]
+    hidden_tracks = [t for t in every if str(t["folder_id"]).lower() in private_ids
+                     or str(t.get("parent_id") or "").lower() in private_ids]   # the private ones and their sub-tracks
+    names = [t["name"] for t in hidden_tracks if t.get("name")]
+    hidden_ids = [str(t["folder_id"]).lower() for t in hidden_tracks]
+    for tid in hidden_ids:   # a track made private after it was exported: its files go (the one deletion, private data)
+        gone = out / "tracks" / tid
+        if gone.exists():
+            import shutil
+            shutil.rmtree(gone)
+    shown = [t for t in every if str(t["folder_id"]).lower() not in hidden_ids]
     ids_shown = {str(t["folder_id"]) for t in shown}
     entries = []
     for t in shown:
@@ -423,7 +464,7 @@ def export(cur: Any, db_url: str, out: Path, *, private: Sequence[str] = (), now
               "tracks": len(entries)}
     size += _write(out / "manifest.json", {"format": FORMAT, "built_at": built_at, "counts": counts})
     return {"built_at": built_at, "counts": counts, "written": written, "left": left, "bytes": size,
-            "private_names": names}
+            "private_names": names, "private_ids": hidden_ids}
 
 
 # ---- the hourly job's body, with the publish handshake ----------------------------------------------------------
@@ -448,6 +489,10 @@ def run(db_url: str, *, out: Optional[Path] = None, private: Optional[Sequence[s
     private = private_tracks() if private is None else [p.lower() for p in private]
     top = out.parent
     top.mkdir(parents=True, exist_ok=True)
+    try:   # the publisher (another container, user `showcase`) writes deploy.json here: the volume is theirs alone
+        top.chmod(0o777)
+    except OSError:
+        pass
     (top / "READY").unlink(missing_ok=True)
     deploy = _read(top / "deploy.json")
     record: Dict[str, Any] = {"deploy": deploy} if deploy is not None else {}
@@ -461,7 +506,7 @@ def run(db_url: str, *, out: Optional[Path] = None, private: Optional[Sequence[s
     except Exception as exc:  # noqa: BLE001 - the run's failure, recorded; READY stays absent
         return {"ok": False, "error": "; ".join([f"export failed: {failure_text(exc)}", *errors]), **record}
     names = got.pop("private_names")
-    hits = leak_scan.scan(out, private, names)
+    hits = leak_scan.scan(out, sorted(set(private) | set(got.pop("private_ids", []))), names)
     record.update(got, hits=len(hits))
     if hits:
         _write(top / "SCAN.json", {"at": got["built_at"], "total": len(hits), "hits": hits[:SCAN_KEPT]})

@@ -2,7 +2,7 @@
 import { useState, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from 'react'
 import { FEEDBACK_MAX, sendFeedback } from './feedback'
 import type { Loaded } from './publicData'
-import { base, fmtDate, navigate, outHref, to, usePath } from './router'
+import { base, fmtDate, navigate, outHref, outRel, to, usePath } from './router'
 import type { PostRef, ThingPost } from './types'
 
 /** An in-site link: a real <a> (open in a new tab works), routed without a reload on a plain click. */
@@ -18,7 +18,7 @@ export function Link({ href, ...rest }: { href: string } & AnchorHTMLAttributes<
 /** An outbound link: a new tab, no opener, no referrer. */
 export function Out({ url, className, children }: { url: string; className?: string; children: ReactNode }) {
   return (
-    <a href={outHref(url)} target="_blank" rel="noopener noreferrer" className={className}>
+    <a href={outHref(url)} target="_blank" rel={outRel()} className={className}>
       {children}
     </a>
   )

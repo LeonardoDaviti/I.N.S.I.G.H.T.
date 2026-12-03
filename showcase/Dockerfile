@@ -9,7 +9,8 @@ COPY frontend/ ./
 ARG VITE_SHOWCASE_ANALYTICS_TOKEN=
 ENV VITE_SHOWCASE_ANALYTICS_TOKEN=$VITE_SHOWCASE_ANALYTICS_TOKEN \
     VITE_SHOWCASE_GO=1
-RUN npx vite build --mode public --outDir /site
+# the public bundle check (frontend/scripts/public-bundle-check.mjs) runs on the very build that is published
+RUN npx vite build --mode public && node scripts/public-bundle-check.mjs && cp -r dist-public /site
 
 FROM node:22-alpine
 RUN npm install -g wrangler@4.170.0 && apk add --no-cache bash jq
