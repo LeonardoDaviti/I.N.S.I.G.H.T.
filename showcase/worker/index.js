@@ -53,6 +53,10 @@ export default {
     const path = new URL(request.url).pathname;
     if (path === "/go") return go(request, env);
     if (path === "/feedback") return feedback(request, env);
-    return env.ASSETS.fetch(request);
+    const asset = await env.ASSETS.fetch(request);
+    // a data file that isn't there is a 404, never the single-page fallback's index.html
+    if (path.startsWith("/data/") && !(asset.headers.get("Content-Type") || "").includes("json"))
+      return answer("Not in the Showcase.", 404);
+    return asset;
   },
 };

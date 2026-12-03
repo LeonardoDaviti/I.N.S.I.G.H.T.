@@ -24,7 +24,7 @@ describe('News', () => {
 
   it('reads data/news.json: a story row opens its story page, a row without one opens the original', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) =>
-      url.endsWith('news.json') ? new Response(JSON.stringify(news)) : new Response('', { status: 404 })))
+      url.endsWith('news.json') ? new Response(JSON.stringify(news), { headers: { 'Content-Type': 'application/json' } }) : new Response('', { status: 404 })))
     render(<PublicApp />)
     const story = await screen.findByRole('link', { name: news.rows[0].title })
     expect(story.getAttribute('href')).toBe(`/s/${news.rows[0].story}`)

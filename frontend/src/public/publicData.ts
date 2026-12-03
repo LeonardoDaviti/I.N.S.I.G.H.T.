@@ -9,6 +9,8 @@ export function load<T>(path: string): Promise<T> {
   if (!hit) {
     hit = fetch(`${import.meta.env.BASE_URL}data/${path}`).then((r) => {
       if (!r.ok) throw new Error(r.status === 404 ? 'missing' : `HTTP ${r.status}`)
+      // a missing file can come back as the app's own index.html (the host's single-page fallback): missing too
+      if (!(r.headers.get('Content-Type') || '').includes('json')) throw new Error('missing')
       return r.json()
     })
     hit.catch(() => cache.delete(path))
