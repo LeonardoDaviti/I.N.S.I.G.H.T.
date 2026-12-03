@@ -1,6 +1,6 @@
 // Showcase (0284): one story: headline, the original, what it says, its posts, its things and its neighbours.
 import { dataPath, useData } from './publicData'
-import { fmtDate, to } from './router'
+import { fmtDate, to, words } from './router'
 import type { Story, StoryLink } from './types'
 import { Await, Bullets, H2, Link, Meta, Out, PostList } from './ui'
 
@@ -28,7 +28,7 @@ export function StoryPage({ id }: { id: string }) {
       {(s) => (
         <article>
           <h1 className="text-title text-fg">{s.headline}</h1>
-          <Meta className="mt-1" parts={[s.event_type, s.first_at && `first seen ${fmtDate(s.first_at)}`]} />
+          <Meta className="mt-1" parts={[words(s.event_type), s.first_at && `first seen ${fmtDate(s.first_at)}`]} />
 
           {s.original && (
             <div className="mt-5 rounded border border-line bg-surface p-3">

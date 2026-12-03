@@ -85,3 +85,8 @@ export function fmtDate(iso?: string): string {
   if (Number.isNaN(d.getTime())) return ''
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
+
+/** An internal code as words: "model_release" -> "model release". */
+export function words(code?: string): string | undefined {
+  return code ? code.replace(/[_-]+/g, ' ') : code
+}

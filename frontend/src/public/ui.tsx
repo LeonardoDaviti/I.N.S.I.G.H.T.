@@ -2,7 +2,7 @@
 import { useState, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from 'react'
 import { FEEDBACK_MAX, sendFeedback } from './feedback'
 import type { Loaded } from './publicData'
-import { base, fmtDate, navigate, outHref, outRel, to, usePath } from './router'
+import { base, fmtDate, navigate, outHref, outRel, to, usePath, words } from './router'
 import type { PostRef, ThingPost } from './types'
 
 /** An in-site link: a real <a> (open in a new tab works), routed without a reload on a plain click. */
@@ -47,7 +47,7 @@ export function PostList({ posts }: { posts: ((PostRef | ThingPost) & { label?: 
     <ul className="space-y-2">
       {posts.map((p, i) => (
         <li key={`${p.url}-${i}`} className="text-body">
-          {p.label && <span className="mr-2 rounded bg-raised px-1.5 py-0.5 text-micro text-fg-2">{p.label}</span>}
+          {p.label && <span className="mr-2 rounded bg-raised px-1.5 py-0.5 text-micro text-fg-2">{words(p.label)}</span>}
           <Out url={p.url} className="text-fg hover:underline">{p.title}</Out>
           <Meta parts={['source' in p && p.source, p.byline, fmtDate(p.at)]} />
         </li>
