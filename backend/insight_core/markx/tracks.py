@@ -1297,14 +1297,15 @@ def _build(cur: Cursor, folder_id: Optional[Any], now: datetime) -> Any:
     return suggestions(cur, now=now) if folder_id is None else shown_page(cur, folder_id, now=now)
 
 
-def kept_page(cur: Cursor, folder_id: Optional[Any], *, now: Optional[datetime] = None) -> bytes:
+def kept_page(cur: Cursor, folder_id: Optional[Any], *, now: Optional[datetime] = None, keep: bool = True) -> bytes:
     """GET /api/markx/tracks/{id} (`folder_id`) or /tracks/suggestions (None): the bytes kept, else built (as before,
-    `shown_page` or `suggestions`) and kept. KeyError: no such folder."""
+    `shown_page` or `suggestions`) and kept (`keep` False: not kept). KeyError: no such folder."""
     from insight_core.markx import kept_pages
     now = now or datetime.now(timezone.utc)
     return kept_pages.kept_or_build(cur, "track", _kept_key(folder_id),
                                     lambda: kept_pages.Inputs(*page_inputs(cur, folder_id)),
-                                    lambda: _build(cur, folder_id, now), until=now + KEPT_LAG, now=now)
+                                    lambda: _build(cur, folder_id, now), until=now + KEPT_LAG, now=now,
+                                    keep=keep)
 
 
 def kept_keys(cur: Cursor) -> List[Optional[str]]:

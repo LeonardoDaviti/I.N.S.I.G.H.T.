@@ -554,14 +554,16 @@ def inputs_weeks(cur: Any, folder_id: Any, weeks: Sequence[date], *, now: Option
             for w in weeks}
 
 
-def kept_issue(cur: Any, folder_id: Any, week: date, *, now: Optional[datetime] = None) -> bytes:
-    """GET .../brief?week=: the kept issue's bytes, else built (`issue`) and kept. KeyError: not a topic track."""
+def kept_issue(cur: Any, folder_id: Any, week: date, *, now: Optional[datetime] = None, keep: bool = True) -> bytes:
+    """GET .../brief?week=: the kept issue's bytes, else built (`issue`) and kept (`keep` False: not kept). KeyError:
+    not a topic track."""
     from insight_core.markx import kept_pages
     now = now or datetime.now(timezone.utc)
     t = _track(cur, folder_id)
     return kept_pages.kept_or_build(cur, PAGE, _key(t["folder_id"], week),
                                     lambda: inputs(cur, t["folder_id"], week, now=now),
-                                    lambda: issue(cur, t["folder_id"], week, now=now), until=now + KEPT_LAG, now=now)
+                                    lambda: issue(cur, t["folder_id"], week, now=now), until=now + KEPT_LAG, now=now,
+                                    keep=keep)
 
 
 def due(cur: Any, now: datetime) -> List[Tuple[str, date, str, Any]]:

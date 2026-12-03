@@ -52,7 +52,7 @@ WAIT_PAGE = 1000                 # waiting posts a candidates run reads (the res
 HARD_LIMIT = 900.0               # a job's process is killed after this (a stage that never ends); the run rolls back
 STALE_MARGIN = 120.0             # a stage older than HARD_LIMIT + this is a dead run's (`stale`): cleared
 JOBS = ("candidates", "decide", "plan", "news", "tracks", "unread", "main_source", "discover", "official",
-        "stories", "entities", "discussions", "lane")
+        "stories", "entities", "discussions", "lane", "showcase")
 # The lane (v10.47, 0279 B2): the planners a worker's lease ran, run here instead, beside the jobs (its own thread,
 # never waiting on a job's process), so a lease only leases. Every LANE_EVERY seconds: the fresh lane's planners, then
 # each lease-planned kind whose queue holds fewer than LANE_LOW (or whose reading window changed); a planner that
@@ -96,6 +96,7 @@ STORIES_GAP = 120.0              # a rebuild's next slice starts this long after
 ORIGINALS_GAP = 1800.0           # the originals follow a wanted story run at most this often
 STARVE_AFTER = 900.0             # candidates or official due this long go before the kept views
 OFFICIAL_EVERY = 1800.0
+SHOWCASE_EVERY = 3600.0          # the Showcase export (showcase/export.run), this often while INSIGHT_SHOWCASE is on
 REBUILD_GAP = 60.0
 ENTITIES_GAP = 60.0
 UNREAD_GAP = 30.0
@@ -726,6 +727,18 @@ class Jobs:
                                      **out})
         return out
 
+    def showcase(self) -> Dict[str, Any]:
+        """One Showcase export (showcase/export.run: the data files, the leak scan, the publish handshake), read only
+        but its mx_jobs record; a failed export, a leak-scan hit or a failed deploy is a failed run."""
+        from insight_core.showcase import export
+        t0 = time.monotonic()
+        self._begin("showcase", "exporting")
+        out = export.run(self.db_url, now=self.clock())
+        if not out.get("ok"):
+            log.error("Showcase: %s", out.get("error"))
+        self._finish("showcase", {**out, "seconds": round(time.monotonic() - t0, 1)})
+        return out
+
     def news(self) -> Optional[Dict[str, Any]]:
         """Mark X News' views not kept for their inputs, built and kept (news.keep_pages)."""
         from insight_core.markx import news as mx_news
@@ -983,14 +996,16 @@ def due(states: Dict[str, Dict[str, Any]], now: datetime, *, settle: float = SET
         gap: float = GAP, busy: Optional[str] = None, plan_every: Optional[float] = None,
         kept_missing: Iterable[str] = (), run_gap: float = RUN_GAP, markx: bool = True,
         official_every: Optional[float] = None, rebuild: bool = False,
-        starve_after: float = STARVE_AFTER, discussions_every: Optional[float] = None) -> Optional[str]:
+        starve_after: float = STARVE_AFTER, discussions_every: Optional[float] = None,
+        showcase_every: Optional[float] = None) -> Optional[str]:
     """The job to run now, or None, in this order: the background planners ("plan") every `plan_every`; a wanted
     story run (new posts are grouped before they are decided); a decision run SETTLE after work arrived or EVERY
     after the last start, never within RUN_GAP of it, never while Mark IX holds it (`busy`) or the candidate finder
     runs; a rebuild's slice (`stories_due`); the candidate finder or official pass due for `starve_after`; a kept
     view missing and let start (`_kept_may`); then candidates, then official, then the discussions pass every
-    `discussions_every` (wanted by a reader: before the candidates; due for `starve_after`: before them too). A job in backoff (`held`) waits, whatever makes
-    it due. `markx` False: only the rebuild's slice and the reader's kept views."""
+    `discussions_every` (wanted by a reader: before the candidates; due for `starve_after`: before them too), then the
+    Showcase export every `showcase_every` (due for `starve_after`: before the candidates). A job in backoff (`held`)
+    waits, whatever makes it due. `markx` False: only the rebuild's slice and the reader's kept views."""
     s = states.get("stories") or {}
     slice_due = stories_due(s, now, rebuild=rebuild, gap=gap)
     if not markx:
@@ -1036,12 +1051,21 @@ def due(states: Dict[str, Dict[str, Any]], now: datetime, *, settle: float = SET
                    else g["started_at"] + timedelta(seconds=discussions_every))
         if talk_at > now:
             talk_at = None
+    w = states.get("showcase") or {}
+    showcase_at = None   # since when the Showcase export is due (at once when it never ran)
+    if showcase_every is not None and w.get("stage") is None and not held(w, now, gap):
+        showcase_at = (datetime.min.replace(tzinfo=timezone.utc) if w.get("started_at") is None
+                       else w["started_at"] + timedelta(seconds=showcase_every))
+        if showcase_at > now:
+            showcase_at = None
     if candidates and (now - c["wanted_at"]).total_seconds() >= starve_after:
         return "candidates"
     if official_at is not None and (now - official_at).total_seconds() >= starve_after:
         return "official"
     if talk_at is not None and (now - talk_at).total_seconds() >= starve_after:
         return "discussions"
+    if showcase_at is not None and (now - showcase_at).total_seconds() >= starve_after:
+        return "showcase"
     if c["stage"] is None:
         for v in KEPT_VIEWS:
             if _kept_may(v, states.get(v.job) or {}, now, gap) and v.job in kept_missing:
@@ -1052,6 +1076,8 @@ def due(states: Dict[str, Dict[str, Any]], now: datetime, *, settle: float = SET
         return "official"
     if talk_at is not None:
         return "discussions"
+    if showcase_at is not None:
+        return "showcase"
     return None
 
 
@@ -1247,6 +1273,7 @@ class Runner:
             job = due(states, self._db_now, settle=self.settle, every=self.every, gap=self.gap, busy=held_by,
                       plan_every=self.plan_every, kept_missing=self._kept_missing, run_gap=self.run_gap, markx=markx,
                       official_every=self.official_every(), discussions_every=self.discussions_every(),
+                      showcase_every=self.showcase_every(),
                       rebuild=bool(self._ix.get("rebuild")) and not self._ix.get("locked"))
             told = held_by.split(" (")[0] if held_by else None
             if told != getattr(self, "_told", None):
@@ -1299,6 +1326,11 @@ class Runner:
         """The discussions pass's period, None while INSIGHT_DISCUSSIONS is off (on by default)."""
         import os
         return None if os.environ.get("INSIGHT_DISCUSSIONS", "on").strip().lower() == "off" else DISCUSSIONS_EVERY
+
+    def showcase_every(self) -> Optional[float]:
+        """The Showcase export's period, None while INSIGHT_SHOWCASE is off (off by default)."""
+        from insight_core.showcase import export
+        return SHOWCASE_EVERY if export.on() else None
 
     def _run(self, *names: str) -> None:
         if not names:

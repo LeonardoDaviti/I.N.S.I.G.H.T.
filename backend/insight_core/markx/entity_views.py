@@ -461,10 +461,11 @@ def _page_key(entity_id: str, replies: bool) -> str:
     return f"{entity_id}?replies={int(bool(replies))}"
 
 
-def _full(cur: Any, entity_id: str, *, now: datetime, replies: bool):
-    """(`_entity_page` at the caps, its `until`), or None: what every request's page is cut from (`_cut`)."""
-    return _entity_page(cur, entity_id, now=now, by_limit=BY_CAP, offer_sample=True, replies=replies,
-                        stories_limit=STORIES_CAP, loose_limit=LOOSE_CAP + BY_CAP)
+def _full(cur: Any, entity_id: str, *, now: datetime, replies: bool, keep: bool = True):
+    """(`_entity_page` at the caps, its `until`), or None: what every request's page is cut from (`_cut`). `keep`
+    False (`kept_full`'s): no story sample offered (person_page.offer writes the offers) and no mention contexts."""
+    return _entity_page(cur, entity_id, now=now, by_limit=BY_CAP, offer_sample=keep, replies=replies,
+                        stories_limit=STORIES_CAP, loose_limit=LOOSE_CAP + BY_CAP, contexts=keep)
 
 
 def _cut(full: Dict[str, Any], by: int, stories: int, loose: int, whole: bool = False) -> Dict[str, Any]:
@@ -571,9 +572,12 @@ def kept_entity_page(cur: Any, entity_id: str, *, by_limit: Optional[int] = None
 
 
 def kept_full(cur: Any, entity_id: str, *, replies: bool = False, now: Optional[datetime] = None,
-              any_code: bool = False, behind: bool = False) -> Optional[bytes]:
+              any_code: bool = False, behind: bool = False, keep: bool = True) -> Optional[bytes]:
     """The bytes of the entity's `_full` page: the kept ones while its inputs (`page_inputs`) and clock (`until`)
-    hold (`any_code`: also kept by the previous code, same shape), else built and kept. `behind` (the API, v10.47):
+    hold (`any_code`: also kept by the previous code, same shape), else built and kept. `keep` False (the Showcase
+    export, a reader of every page): built and not kept, without offering a story sample or reading the mentions'
+    contexts (`_entity_page`): it writes nothing, never pushes the opened pages out of the ENTITY_PAGES kept, and an
+    org's page builds in ~150 MB, not ~285 (the copy, 2026-12-03). `behind` (the API, v10.47):
     else the newest page kept over the last BEHIND_RUNS runs, marked for the jobs to rebuild (kept_pages.behind).
     A page whose inputs changed during the build (but its own offers) is answered and kept with the inputs it was
     built from (sent behind until rebuilt). None: no such entity."""
@@ -595,13 +599,13 @@ def kept_full(cur: Any, entity_id: str, *, replies: bool = False, now: Optional[
             if got is not None:
                 return got
     t0 = time.monotonic()
-    built = _full(cur, entity_id, now=now, replies=replies)
+    built = _full(cur, entity_id, now=now, replies=replies, keep=keep)
     if built is None:
         return None
     page, until = built
     body = kept_pages.encode(page)
     seconds = round(time.monotonic() - t0, 2)
-    if parts is not None:
+    if parts is not None and keep:
         run_after, after = page_inputs(cur, entity_id)
         if run_after == run and after is not None:
             moved = after[:-1] != parts[:-1]   # kept as built from `parts`: its next open sends it behind
@@ -832,8 +836,10 @@ def covered(ix_posts: Sequence[str], entries: Sequence[Set[str]]) -> bool:
 def _entity_page(cur: Any, entity_id: str, *, now: Optional[datetime] = None,
                  by_limit: Optional[int] = None, offer_sample: bool = False,
                  replies: bool = False, stories_limit: Optional[int] = None,
-                 loose_limit: Optional[int] = None) -> Optional[Tuple[Dict[str, Any], datetime]]:
-    """(`entity_page`, when its clock next changes it: `_until`), or None."""
+                 loose_limit: Optional[int] = None, contexts: bool = True
+                 ) -> Optional[Tuple[Dict[str, Any], datetime]]:
+    """(`entity_page`, when its clock next changes it: `_until`), or None. `contexts` False: no mention's context
+    under the posts (`_with_contexts` reads every listed post's text: half a big page's memory)."""
     from insight_core.markx import person_page as PP
     from insight_core.markx.news import _posts
     now = now or datetime.now(timezone.utc)
@@ -1031,7 +1037,7 @@ def _entity_page(cur: Any, entity_id: str, *, now: Optional[datetime] = None,
             "surges": S.surging(cur, book, since=since).get(root, []), "accuracy": ACCURACY,
             "queue": queue_about(cur, book, root),
             "brief": entity_brief.view(cur, root, names=[book.ents[m].name for m in members])}
-    if CONTEXT_ON:
+    if CONTEXT_ON and contexts:
         _with_contexts(cur, book, members, page)
     return page, _until(now, every, offer_sample)
 

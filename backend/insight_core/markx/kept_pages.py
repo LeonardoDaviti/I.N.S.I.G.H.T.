@@ -163,10 +163,11 @@ class Inputs(NamedTuple):
 
 
 def kept_or_build(cur: Any, page: str, key: str, inputs: Callable[[], Any], build: Callable[[], Any], *,
-                  run_id: Any = NO_RUN, until: Any = None, now: Any = None, any_code: bool = False) -> bytes:
+                  run_id: Any = NO_RUN, until: Any = None, now: Any = None, any_code: bool = False,
+                  keep: bool = True) -> bytes:
     """The API side: the kept bytes while `inputs()`'s stamp is the same, else `build()` encoded, and kept only when
     `inputs()` read again after the build is unchanged. Kept in a savepoint of the caller's transaction; a failure to
-    keep still answers. `any_code` as in `get`."""
+    keep still answers. `any_code` as in `get`; `keep` False: built and not kept (a reader that writes nothing)."""
     def read() -> Tuple[str, Optional[str]]:
         got = inputs()
         if isinstance(got, Inputs):
@@ -179,7 +180,7 @@ def kept_or_build(cur: Any, page: str, key: str, inputs: Callable[[], Any], buil
     t0 = time.monotonic()
     body = encode(build())
     seconds = round(time.monotonic() - t0, 3)
-    if read()[0] == st:
+    if keep and read()[0] == st:
         try:
             with cur.connection.transaction():
                 put(cur, page, key, run_id, st, body, seconds=seconds, until=until, loose=loose)
