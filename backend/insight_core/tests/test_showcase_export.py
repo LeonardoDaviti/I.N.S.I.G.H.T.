@@ -358,6 +358,18 @@ class NeverDeletes(_Fixtures):
         self.assertTrue((self.out / "news.json").exists() and (self.out / "tracks.json").exists())
 
 
+class TheBudget(unittest.TestCase):
+    def test_the_budget_comes_from_the_environment_within_bounds(self):
+        from insight_core.showcase import export as X
+        for value, want in ((None, X.SECONDS), ("700", 700.0), ("5000", X.MAX_SECONDS), ("1", 30.0), ("x", X.SECONDS)):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {} if value is None else
+                                                            {"INSIGHT_SHOWCASE_SECONDS": value}, clear=False):
+                if value is None:
+                    os.environ.pop("INSIGHT_SHOWCASE_SECONDS", None)
+                self.assertEqual(X.budget(), want)
+        self.assertLess(X.MAX_SECONDS + 120, 900)   # with News and the tracks, under the jobs' kill
+
+
 class RefreshesByAge(_Fixtures):
     """A file younger than its refresh age is not rebuilt; an older one is, oldest first (export.STORY_AGE)."""
 

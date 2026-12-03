@@ -47,6 +47,17 @@ TABLE_ROWS = 500           # a table's newest rows
 # export holds up decide and the other Mark X jobs while it runs: 120 s keeps a run to ~3 min with News and the tracks
 # (the copy: ~50 s for them); the first catch-up (~6,400 entities at ~1 s) then takes ~2 days of hourly runs.
 SECONDS = 120.0
+MAX_SECONDS = 700.0        # INSIGHT_SHOWCASE_SECONDS at most: under the jobs' 900 s kill (HARD_LIMIT) with News and tracks
+
+
+def budget() -> float:
+    """The build budget a run: INSIGHT_SHOWCASE_SECONDS (e.g. 700 for the first catch-up night: ~10 h instead of ~2
+    days), else SECONDS; never over MAX_SECONDS."""
+    try:
+        value = float(os.environ.get("INSIGHT_SHOWCASE_SECONDS") or SECONDS)
+    except ValueError:
+        value = SECONDS
+    return max(30.0, min(value, MAX_SECONDS))
 STORY_AGE = 12 * 3600.0    # a story file is rebuilt once older than this (News itself is rebuilt every run)
 ENTITY_AGE = 7 * 86400.0   # an entity file once older than this (a beta: an entity page may lag a week)
 SCAN_KEPT = 50             # the leak scan's hits kept in SCAN.json
@@ -477,7 +488,7 @@ def _read(path: Path) -> Any:
 
 
 def run(db_url: str, *, out: Optional[Path] = None, private: Optional[Sequence[str]] = None,
-        now: Optional[datetime] = None, seconds: float = SECONDS) -> Dict[str, Any]:
+        now: Optional[datetime] = None, seconds: Optional[float] = None) -> Dict[str, Any]:
     """One export (Jobs.showcase): READY removed, the container's last deploy read (`deploy`), every file written in
     one READ ONLY snapshot, the leak scan run; clean: READY {built_at, files} written and SCAN.json removed; a hit:
     SCAN.json {at, total, hits (at most SCAN_KEPT)} and the run fails. A failed deploy fails the run too (its error
@@ -502,7 +513,7 @@ def run(db_url: str, *, out: Optional[Path] = None, private: Optional[Sequence[s
     try:
         with database.transaction(db_url) as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            got = export(cur, db_url, out, private=private, now=now, seconds=seconds)
+            got = export(cur, db_url, out, private=private, now=now, seconds=budget() if seconds is None else seconds)
     except Exception as exc:  # noqa: BLE001 - the run's failure, recorded; READY stays absent
         return {"ok": False, "error": "; ".join([f"export failed: {failure_text(exc)}", *errors]), **record}
     names = got.pop("private_names")

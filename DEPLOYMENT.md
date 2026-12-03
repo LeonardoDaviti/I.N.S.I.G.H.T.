@@ -468,9 +468,10 @@ headers (frontend/nginx.conf has them).
        INSIGHT_SHOWCASE_CF_ACCOUNT=<account id>
        INSIGHT_SHOWCASE_D1_ID=<d1 id>
        INSIGHT_SHOWCASE_ANALYTICS_TOKEN=<web analytics token>   # optional, baked in at build
+       INSIGHT_SHOWCASE_SECONDS=700                              # the first catch-up only (~10 h, not ~2 days); remove after
        COMPOSE_PROFILES=showcase                                   # add to an existing list with a comma
 
-   The first publish waits for the first complete export (every story and entity page built once: about 2 days of hourly runs, ~3 minutes each); the job's record says "waiting" until then.
+   The first publish waits for the first complete export (every story and entity page built once): about 2 days of hourly runs at the default budget (~3 minutes each), or ~10 hours with `INSIGHT_SHOWCASE_SECONDS=700` (each run then holds the other Mark X jobs ~13 minutes, so remove the line once published). The job's record says "waiting" until then.
 
 **Check it:**
 - `sudo docker logs insight-showcase` shows "published <time>";
