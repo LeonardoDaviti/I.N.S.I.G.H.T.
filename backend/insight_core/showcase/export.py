@@ -14,7 +14,9 @@ sub-tracks are never written. Files are written and never deleted.
 
 A story's and an entity's page take ~0.4 s and ~1 s to build (the copy, 2026-12-03: 854 stories, 4,869 entities), so
 each run builds them for at most SECONDS: the ones with no file first (News order, then the entities the story files
-name), then the oldest files; the rest wait for the next run.
+name), then the files older than their refresh age (STORY_AGE, ENTITY_AGE), oldest first; the rest wait for the next
+run. A file younger than its age is not rebuilt: once caught up, a run builds the new stories and entities and ~1/12
+of the stories and ~1/168 of the entities (~60-80 s an hour, not SECONDS every hour). News is rebuilt every run.
 
 `run` is the hourly job's body (markx/jobs.py `Jobs.showcase`) with the publish handshake beside the data folder
 (its parent P): P/READY is removed at the start and written after a clean leak scan ({built_at, files}); on any hit
@@ -41,6 +43,8 @@ ENTITY_MENTIONS = 10       # its posts outside its stories
 WEEKS = 4                  # a track's latest week issues
 TABLE_ROWS = 500           # a table's newest rows
 SECONDS = 600.0            # the stories' and entities' build time a run, at most (the rest: the next run)
+STORY_AGE = 12 * 3600.0    # a story file is rebuilt once older than this (News itself is rebuilt every run)
+ENTITY_AGE = 7 * 86400.0   # an entity file once older than this (a beta: an entity page may lag a week)
 SCAN_KEPT = 50             # the leak scan's hits kept in SCAN.json
 
 
@@ -286,8 +290,9 @@ def _write(path: Path, data: Any) -> int:
     return len(body)
 
 
-def _queue(ids: Iterable[str], where: Path) -> List[str]:
-    """`ids` to build: those with no file first (in their order), then the oldest files."""
+def _queue(ids: Iterable[str], where: Path, age: float, now: float) -> List[str]:
+    """`ids` to build: those with no file first (in their order), then the files older than `age` seconds at `now`
+    (a wall-clock time), oldest first. A younger file is not rebuilt."""
     ids = list(dict.fromkeys(ids))
     mtime = {}
     for i in ids:
@@ -295,7 +300,8 @@ def _queue(ids: Iterable[str], where: Path) -> List[str]:
             mtime[i] = (where / f"{i}.json").stat().st_mtime
         except FileNotFoundError:
             pass
-    return [i for i in ids if i not in mtime] + sorted((i for i in ids if i in mtime), key=lambda i: mtime[i])
+    stale = (i for i in ids if i in mtime and now - mtime[i] >= age)
+    return [i for i in ids if i not in mtime] + sorted(stale, key=lambda i: mtime[i])
 
 
 def export(cur: Any, db_url: str, out: Path, *, private: Sequence[str] = (), now: Optional[datetime] = None,
@@ -321,7 +327,7 @@ def export(cur: Any, db_url: str, out: Path, *, private: Sequence[str] = (), now
     story_dir = out / "stories"
     ids = [r["story"] for r in news["rows"] if r.get("story")]
     left = {"stories": 0, "entities": 0}
-    queue = _queue(ids, story_dir)
+    queue = _queue(ids, story_dir, STORY_AGE, time.time())
     for n, sid in enumerate(queue):
         if clock() - t0 >= seconds / 2:
             left["stories"] = len(queue) - n
@@ -346,7 +352,7 @@ def export(cur: Any, db_url: str, out: Path, *, private: Sequence[str] = (), now
         things += [t["id"] for t in json.loads(p.read_bytes()).get("things") or [] if t.get("id")]
     exported = set(things)
     entity_dir = out / "entities"
-    queue = _queue(things, entity_dir)
+    queue = _queue(things, entity_dir, ENTITY_AGE, time.time())
     for n, eid in enumerate(queue):
         if clock() - t0 >= seconds:
             left["entities"] = len(queue) - n

@@ -350,6 +350,28 @@ class NeverDeletes(_Fixtures):
         self.assertTrue((self.out / "news.json").exists() and (self.out / "tracks.json").exists())
 
 
+class RefreshesByAge(_Fixtures):
+    """A file younger than its refresh age is not rebuilt; an older one is, oldest first (export.STORY_AGE)."""
+
+    def test_young_files_are_kept_and_old_ones_rebuilt(self):
+        import os
+        from insight_core.showcase import export as X
+        where = self.out / "stories"
+        where.mkdir(parents=True)
+        now = 10_000_000.0
+        for name, age in (("young", 60), ("old", X.STORY_AGE + 60), ("older", X.STORY_AGE + 600)):
+            (where / f"{name}.json").write_text("{}")
+            os.utime(where / f"{name}.json", (now - age, now - age))
+        got = X._queue(["young", "old", "new", "older"], where, X.STORY_AGE, now)
+        self.assertEqual(got, ["new", "older", "old"])
+
+    def test_a_second_run_rebuilds_no_story_or_entity(self):
+        self.export()
+        again = self.export()
+        self.assertEqual((again["written"]["stories"], again["written"]["entities"]), (0, 0))
+        self.assertEqual(again["written"]["news"], 1)
+
+
 class ReadsOnly(_Fixtures):
     def test_it_never_counts_an_open_nor_keeps_a_page(self):
         self.export()   # kept_entity_page raises if called
