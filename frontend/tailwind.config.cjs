@@ -31,10 +31,13 @@ module.exports = {
   future: {
     hoverOnlyWhenSupported: true,
   },
-  content: [
-    "./index.html",
-    "./src/**/*.{js,ts,jsx,tsx}",
-  ],
+  // The Showcase's public build (vite build --mode public, issue 0284) scans only its own pages.
+  content: process.env.INSIGHT_SHOWCASE_BUILD
+    ? ["./index.html", "./src/public/**/*.{ts,tsx}"]
+    : [
+      "./index.html",
+      "./src/**/*.{js,ts,jsx,tsx}",
+    ],
   theme: {
     colors: {
       transparent: 'transparent',

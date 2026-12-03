@@ -16,7 +16,8 @@
     "preview": "vite preview",
     "bundle:check": "node scripts/bundle-check.mjs",
     "bundle:baseline": "node scripts/bundle-check.mjs --update",
-    "design:shots": "node scripts/design-shots.mjs"
+    "design:shots": "node scripts/design-shots.mjs",
+    "build:public": "vite build --mode public && node scripts/public-bundle-check.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.14",

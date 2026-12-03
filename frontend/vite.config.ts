@@ -15,22 +15,35 @@ function allowedHosts(mode: string): string[] {
 }
 
 // Showcase (0284): `vite build --mode public` points index.html at the public entry, so nothing private is imported,
-// adds noindex, takes its static files (data/news.json sample) from public-data/ and writes to dist-public/.
-const PUBLIC_ENTRY: Plugin = {
-  name: 'showcase-public-entry',
-  // 'pre': before Vite reads the page's script tags, else the private entry is bundled.
-  transformIndexHtml: {
-    order: 'pre',
-    handler: (html) =>
-      html
-        .replace('/src/main.tsx', '/src/public/main.tsx')
-        .replace('<head>', '<head>\n    <meta name="robots" content="noindex, nofollow" />'),
-  },
+// adds noindex (and the Web Analytics beacon when VITE_SHOWCASE_ANALYTICS_TOKEN is set at build time), takes its
+// static files (robots.txt, _headers, sample data/) from public-data/ and writes to dist-public/.
+function publicEntry(mode: string): Plugin {
+  const env = { ...loadEnv(mode, path.resolve(__dirname, '..'), 'VITE_'), ...loadEnv(mode, __dirname, 'VITE_'), ...process.env }
+  const beaconId = (env.VITE_SHOWCASE_ANALYTICS_TOKEN ?? '').replace(/[^A-Za-z0-9]/g, '')
+  const beacon = beaconId
+    ? `\n    <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${beaconId}"}'></script>`
+    : ''
+  return {
+    name: 'showcase-public-entry',
+    // 'pre': before Vite reads the page's script tags, else the private entry is bundled.
+    transformIndexHtml: {
+      order: 'pre',
+      handler: (html) =>
+        html
+          .replace('/src/main.tsx', '/src/public/main.tsx')
+          .replace('<title>INSIGHT</title>', '<title>INSIGHT Showcase</title>')
+          .replace('<head>', '<head>\n    <meta name="robots" content="noindex, nofollow" />')
+          .replace('</head>', `${beacon}\n  </head>`),
+    },
+  }
 }
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => ({
-  plugins: mode === 'public' ? [react(), PUBLIC_ENTRY] : [react()],
+export default defineConfig(({ mode }) => {
+  // tailwind.config.cjs reads this to scan only src/public and index.html (a smaller stylesheet).
+  if (mode === 'public') process.env.INSIGHT_SHOWCASE_BUILD = '1'
+  return {
+  plugins: mode === 'public' ? [react(), publicEntry(mode)] : [react()],
   publicDir: mode === 'public' ? 'public-data' : 'public',
   // dist/.vite/manifest.json: the bundle check (scripts/bundle-check.mjs) reads the chunk graph from it.
   build: mode === 'public' ? { outDir: 'dist-public' } : {
@@ -57,4 +70,5 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
-}))
+  }
+})

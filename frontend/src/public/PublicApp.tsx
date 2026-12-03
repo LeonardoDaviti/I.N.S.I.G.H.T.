@@ -1,55 +1,58 @@
-// Showcase (0284) prototype: News only, read from the static export (/data/news.json, served by the Worker from R2).
-// Self-contained on purpose: importing the app's FeedItem would pull in useSeen (reading data) and the /api client.
-import { useEffect, useState } from 'react'
+// Showcase (0284): the public build's pages, read from the static export (data/*.json).
+// Self-contained on purpose: the app's FeedItem (useSeen, the media proxy), routes and /api clients are never imported.
+import { useEffect } from 'react'
+import { EntityPage } from './EntityPage'
+import { NewsPage } from './NewsPage'
+import { match, usePath, type Route } from './router'
+import { StoryPage } from './StoryPage'
+import { TablePage, TrackPage, WeekPage } from './TrackPages'
+import { NotFound, Shell } from './ui'
 
-export interface PublicNewsRow {
-  id: string
-  title: string
-  excerpt?: string
-  url: string
-  source_display_name: string
-  published_at: string
-  media_thumb?: string | null
-  story?: string | null // Mark X story id: the story page, once exported
+const GITHUB = 'https://github.com/LeonardoDaviti/I.N.S.I.G.H.T.'
+
+function AboutPage() {
+  return (
+    <article className="max-w-reading text-body text-fg">
+      <h1 className="text-title">About</h1>
+      <p className="mt-4">
+        <strong>INSIGHT Showcase (beta).</strong> A view-only copy of one person's INSIGHT: a self-hosted reader that
+        groups news from about 500 sources into stories, entities and tracks. Headlines, short excerpts and links to the
+        originals; every article belongs to its publisher. Open source:{' '}
+        <a href={GITHUB} target="_blank" rel="noopener noreferrer" className="underline">github.com/LeonardoDaviti/I.N.S.I.G.H.T.</a>{' '}
+        We count page views (Cloudflare Web Analytics, no cookies) and which links are opened, and keep what you send
+        through the feedback form; nothing else, nothing personal. To have a page removed, write to{' '}
+        <strong>(contact to come)</strong>.
+      </p>
+    </article>
+  )
 }
 
-export interface PublicNews {
-  version: number
-  at: string
-  rows: PublicNewsRow[]
+function Page({ route }: { route: Route }) {
+  switch (route.page) {
+    case 'news': return <NewsPage />
+    case 'story': return <StoryPage id={route.id} />
+    case 'entity': return <EntityPage id={route.id} />
+    case 'track': return <TrackPage id={route.id} />
+    case 'week': return <WeekPage id={route.id} week={route.week} />
+    case 'table': return <TablePage id={route.id} kind={route.kind} />
+    case 'about': return <AboutPage />
+    default: return <NotFound />
+  }
+}
+
+const TITLES: Record<Route['page'], string> = {
+  news: 'News', story: 'Story', entity: 'Entity', track: 'Track', week: 'Week', table: 'Table', about: 'About', notfound: 'Not found',
 }
 
 export function PublicApp() {
-  const [news, setNews] = useState<PublicNews | null>(null)
-  const [failed, setFailed] = useState(false)
-
+  const path = usePath()
+  const route = match(path)
   useEffect(() => {
-    fetch(`${import.meta.env.BASE_URL}data/news.json`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then(setNews, () => setFailed(true))
-  }, [])
-
+    document.title = `${TITLES[route.page]} · INSIGHT Showcase`
+  }, [route.page])
   return (
-    <main className="mx-auto max-w-2xl px-4 py-6">
-      <h1 className="mb-4 text-xl font-semibold">INSIGHT News</h1>
-      {failed && <p>News could not be loaded.</p>}
-      {!news && !failed && <p>Loading…</p>}
-      <ul className="space-y-5">
-        {news?.rows.map((row) => (
-          <li key={row.id} className="flex gap-3">
-            {row.media_thumb && (
-              <img src={row.media_thumb} alt="" loading="lazy" referrerPolicy="no-referrer"
-                className="h-16 w-24 shrink-0 rounded object-cover"
-                onError={(e) => { e.currentTarget.style.display = 'none' }} />
-            )}
-            <div>
-              <a href={row.url} target="_blank" rel="noopener noreferrer" className="font-medium hover:underline">{row.title}</a>
-              <div className="text-sm opacity-70">{row.source_display_name} · {new Date(row.published_at).toLocaleDateString()}</div>
-              {row.excerpt && <p className="mt-1 text-sm">{row.excerpt}</p>}
-            </div>
-          </li>
-        ))}
-      </ul>
-    </main>
+    <Shell>
+      <Page key={path} route={route} />
+    </Shell>
   )
 }
