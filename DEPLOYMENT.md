@@ -443,6 +443,44 @@ never part of it. It is no automatic repair.
 The API's WebSocket for the window needs the `websockets` package (requirements.txt) and nginx's `/api` upgrade
 headers (frontend/nginx.conf has them).
 
+## The Showcase (issue 0284): off by default
+
+**What it is:** a view-only public copy of your INSIGHT on Cloudflare's free plan (Workers static assets + D1). This server only pushes files out; no visitor ever reaches it. Spec, content rules and testing plan: `plan/issues/0284-public-showcase.md`. Data format: `showcase/CONTRACT.md`.
+
+**How it works:** two parts.
+1. **The `showcase` job** in insight-ingestion, hourly, when `INSIGHT_SHOWCASE=on`:
+   - exports allow-listed content to the `showcase_data` volume;
+   - runs the leak scan;
+   - marks the folder `READY` only when the scan is clean. A hit fails the job (Operations page) and nothing is published.
+2. **The `showcase` container** (profile `showcase`) publishes each new `READY` with `wrangler deploy` and writes the outcome back for the job to record. A failed publish leaves the live site on its last version; the next export retries.
+
+**Setup, once:**
+1. Create a Cloudflare account (free plan).
+2. Workers & Pages: note the **account id** and your `workers.dev` subdomain.
+3. D1: create a database named `insight-showcase`; note its **id**.
+4. API token: a custom token for this account with **Workers Scripts: Edit** and **D1: Edit** (Cloudflare can't limit it to one Worker).
+5. Web Analytics: add a site for `insight-showcase.<subdomain>.workers.dev` and copy its token (optional).
+6. On the server, add to `.env`, then run `./update`:
+
+       INSIGHT_SHOWCASE=on
+       INSIGHT_SHOWCASE_PRIVATE_TRACKS=<track id>[,<track id>]   # never exported, nor shown in a parent track
+       INSIGHT_SHOWCASE_CF_TOKEN=<token>
+       INSIGHT_SHOWCASE_CF_ACCOUNT=<account id>
+       INSIGHT_SHOWCASE_D1_ID=<d1 id>
+       INSIGHT_SHOWCASE_ANALYTICS_TOKEN=<web analytics token>   # optional, baked in at build
+       COMPOSE_PROFILES=showcase                                   # add to an existing list with a comma
+
+   The first publish follows the first hourly export.
+
+**Check it:**
+- `sudo docker logs insight-showcase` shows "published <time>";
+- the job's record shows `deploy`;
+- the site answers at `https://insight-showcase.<subdomain>.workers.dev`.
+
+The clicks and feedback stay in D1: `wrangler d1 execute insight-showcase --remote --command "SELECT * FROM feedback"`.
+
+**Turn it off:** `INSIGHT_SHOWCASE=off`, remove `showcase` from `COMPOSE_PROFILES`, then `./update`. The live site keeps its last version until you delete the Worker in Cloudflare.
+
 ## Mark X Shadow (issue 0086): off by default
 Mark X reads every post beside Mark IX and writes only its own `mx_*` tables (migration 0068). Mark IX's feed, stories, News, Classics and Discover don't change because of it. It ships **off**: no Mark X job runs and `/api/markx/*` answers 404.
 
