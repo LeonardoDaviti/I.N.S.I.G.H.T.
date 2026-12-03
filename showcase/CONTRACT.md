@@ -131,13 +131,15 @@ No article sentences (`context`) and no source list.
            "first_at": "…", "last_at": "…", "posts": [{"title": "…", "url": "https://…", "at": "…"}]}]}
 ```
 
-`rows` holds the newest 500. `count` is the full total.
+`rows` holds the newest 500. `count` is the full total. `fields[].label` and `tracks.json` `tables[].label` are omitted: no page function gives a label, so pages derive one from the name.
 
 ## Leak scan (refuses a deploy on any hit)
 
 **Forbidden keys** anywhere: `read_at`, `starred_at`, `later_at`, `personal`, `saved_by_you`, `stack`, `seen`, `unread`, `context`, `quote`, `sources`, `source_id`, `token`.
 
-**Forbidden strings** in any value: `.local/`, `insight_item=`, `/api/`.
+**Forbidden strings** in any value: `.local/`, `insight_item=`, and `/api/` as a path that starts with `/api/` or sits on a host with no dot. Public addresses such as `image.cnbcfm.com/api/v1/...` are allowed.
+
+**Keys directly inside a `fields` object** are a track's own field names (e.g. `title`, `summary`). They are not checked as forbidden keys; their values are.
 
 **The private track:**
 - its id is forbidden anywhere;
@@ -146,3 +148,10 @@ No article sentences (`context`) and no source list.
 **Lengths:** a `title` over 200 or an `excerpt` over 280 characters.
 
 URLs and ids are not length-checked.
+
+## Freshness (the export's budget)
+
+- `news.json`, `tracks.json`, the issues and the tables are rebuilt every hourly run.
+- A story file is rebuilt once older than 12 h; an entity file once older than 7 days.
+- Files with no copy yet come first, within 600 s of build time per run.
+- Links from an entity's `stories[]` or a story's `before`/`after` can point at a story with no file (only News stories are exported). Pages must show such a link without breaking when the file is missing.
