@@ -156,6 +156,8 @@ services:
       # The credentials secret key (generated once unless INSIGHT_SECRET_KEY is set in .env),
       # shared by the API and ingestion so both decrypt the same Connections values.
       - insight_secrets:/app/secrets
+      # Issue 0284: the Showcase export's folder (the hourly job writes data/, READY, SCAN.json); read by `showcase`
+      - showcase_data:/showcase
     command: ["/app/docker/start-ingestion.sh"]
     # The image's HEALTHCHECK curls localhost:8000/health, which only exists in the API
     # container. Inherited here it can never pass, so this service reported "unhealthy"
@@ -233,6 +235,28 @@ services:
     networks:
       - insight-browser
 
+  # Issue 0284: the Showcase publisher, opt-in (COMPOSE_PROFILES=showcase). Every new export the ingestion job marks
+  # READY (leak scan clean) is published with wrangler to Cloudflare. It has no database address and no network to the
+  # other services; it gets only its three Cloudflare values, never the rest of .env.
+  showcase:
+    image: insight-showcase:latest
+    build:
+      context: .
+      dockerfile: showcase/Dockerfile
+      args:
+        VITE_SHOWCASE_ANALYTICS_TOKEN: ${INSIGHT_SHOWCASE_ANALYTICS_TOKEN:-}
+    container_name: insight-showcase
+    profiles: ["showcase"]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: ${INSIGHT_SHOWCASE_MEM_LIMIT:-512m}
+    environment:
+      CLOUDFLARE_API_TOKEN: ${INSIGHT_SHOWCASE_CF_TOKEN:-}
+      CLOUDFLARE_ACCOUNT_ID: ${INSIGHT_SHOWCASE_CF_ACCOUNT:-}
+      SHOWCASE_D1_ID: ${INSIGHT_SHOWCASE_D1_ID:-}
+    volumes:
+      - showcase_data:/showcase
+
 volumes:
   postgres_data:
     driver: local
@@ -243,6 +267,8 @@ volumes:
   browser_profiles:
     driver: local
   browser_state:
+    driver: local
+  showcase_data:
     driver: local
 
 networks:

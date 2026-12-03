@@ -30,6 +30,11 @@ if [[ ",$(setting COMPOSE_PROFILES ""),"  == *",browser,"* ]]; then
   REPOS+=(insight-browser)
   SERVICES+=(browser)
 fi
+# Issue 0284: the Showcase publisher, opt-in by COMPOSE_PROFILES=showcase, built and tagged with the rest.
+if [[ ",$(setting COMPOSE_PROFILES ""),"  == *",showcase,"* ]]; then
+  REPOS+=(insight-showcase)
+  SERVICES+=(showcase)
+fi
 
 images() {
   for repo in "${REPOS[@]}"; do

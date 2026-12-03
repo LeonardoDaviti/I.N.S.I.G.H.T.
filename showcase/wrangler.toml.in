@@ -1,0 +1,19 @@
+# The Showcase Worker (0284). Filled in by showcase/publish.sh from the environment: the account and the D1 id stay
+# in the server's .env, never in git.
+name = "insight-showcase"
+main = "worker/index.js"
+compatibility_date = "2026-11-01"
+account_id = "@ACCOUNT@"
+workers_dev = true
+
+[assets]
+directory = "./site"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+# the SPA fallback answers navigations without running the Worker: /go and /feedback must reach it first
+run_worker_first = ["/go*", "/feedback*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "insight-showcase"
+database_id = "@D1_ID@"
