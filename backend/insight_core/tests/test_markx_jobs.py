@@ -606,7 +606,13 @@ class TheRunner(_Api):
 
 
 class TheLimitAndTheStages(_Api):
-    """At most one run per RUN_GAP, a 120 s limit between stages, stage logs, the running state (0112)."""
+    """At most one run per RUN_GAP, a time limit between stages (LIMIT), stage logs, the running state (0112)."""
+
+    def test_the_limit_leaves_a_run_room_and_stays_under_the_catch_up(self):
+        """v10.64: production's runs took 122-135 s (the entities stage apart) and every one stopped at 120 s, then
+        ran again under CATCH_UP_LIMIT; the limit now leaves room for a run and stays under the retry's."""
+        self.assertEqual(jobs.LIMIT, 240.0)
+        self.assertLess(jobs.LIMIT, jobs.CATCH_UP_LIMIT)
 
     def test_uploads_streaming_in_start_at_most_one_run_per_fifteen_minutes(self):
         self.assertEqual(jobs.RUN_GAP, 900.0)

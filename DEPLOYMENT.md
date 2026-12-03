@@ -564,7 +564,8 @@ It takes minutes, locks `mx_tasks` meanwhile (the worker's leases wait) and need
   doubling, at most 6 hours apart, and keeps trying; from 3 in a row it is "failing" (/markx, `/api/status`).
   A decision run over its limit twice in a row in the same late stage (graph, back, later, entities, surges,
   perspectives) skips that stage once and is logged so; the run after tries it again. A decision run's limit is
-  120 s; a full run (the first after a deploy that changed decide's code, the nightly one) and the run after one that
+  240 s (v10.64; 120 s before, which every incremental run had outgrown: each stopped at 122-135 s and ran again); a
+  full run (the first after a deploy that changed decide's code, the nightly one) and the run after one that
   stopped over its limit have 600 s (issue 0215: before, the full run after the v10.20 deploy stopped at 120 s every
   time, and each stop kept the next run a full one). Rule-change rebuilds of Mark IX hold no decision run.
 - **Database timeouts** (`db/database.py`, by role): in insight-ingestion a statement ends after 14 minutes (under a

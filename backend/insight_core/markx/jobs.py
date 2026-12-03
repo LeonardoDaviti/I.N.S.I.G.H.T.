@@ -34,7 +34,11 @@ SETTLE = 60.0                    # a decision run waits this long after work arr
 GAP = 300.0                      # a failed job's backoff unit (GAP x 2^failures)
 RUN_GAP = 900.0                  # at most one decision run starts this often while uploads stream in (0199)
 EVERY = 3600.0
-LIMIT = 120.0                    # a decision run over this stops between stages, writes nothing, retries
+# a decision run over LIMIT stops between stages, writes nothing, retries. v10.64: 120 -> 240 s. Production v10.63
+# (2026-12-02, 4.5 h): all 7 first attempts stopped at 122-135 s (the entities stage apart) and all 6 retries under
+# CATCH_UP_LIMIT succeeded; the stopped runs were 49% of its CPU (443.6 of 899 CPU-s) and each decision came a
+# RUN_GAP late. 240 s is ~1.8x a run today and still under the retry's 600 s.
+LIMIT = 240.0
 CATCH_UP_LIMIT = 600.0           # a full run's, and the next run's after one stopped over its limit (`limit_for`)
 ENTITY_BUDGET = 45.0             # the entities stage's own seconds, outside LIMIT; its full pass resumes next run
 OWN_BUDGET = ("entities",)
