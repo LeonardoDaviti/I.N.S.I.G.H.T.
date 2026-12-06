@@ -84,7 +84,7 @@ class Covers(unittest.TestCase):
 
 def ev(story="s1", pages=(("https://acme.example/blog/widget-5", "linked"),), members=("m1", "m2"), mine=(),
        at=T0, actor="acme"):
-    return M.Event(story=story, headline=f"Acme ships {story}", event_type="model_release", voices=len(members),
+    return M.Event(story=story, headline=f"Acme ships Widget 5 ({story})", event_type="model_release", voices=len(members),
                    first_at=at, actor=actor, actor_name="Acme", pages=[M.OwnPage(u, how) for u, how in pages],
                    member_sources=set(members), actor_sources=set(mine),
                    posts=[{"id": "p1", "title": "Widget 5", "source": "m1", "source_id": "m1", "url": None, "at": None}])

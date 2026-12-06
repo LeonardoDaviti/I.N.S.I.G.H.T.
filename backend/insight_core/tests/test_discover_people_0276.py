@@ -87,8 +87,8 @@ class Rank(unittest.TestCase):
         self.assertEqual(set(got), {"person:e1", "x.com/janedoe"})   # same handle on X: another account (handles.py)
         self.assertEqual(got["person:e1"].name, "Jane Doe")
         self.assertEqual(got["person:e1"].accounts, {"github.com/janedoe", "huggingface.co/jdoe"})
-        out = P.shown(got["person:e1"])
-        self.assertEqual(out["follow"]["address"], CODE + "janedoe")
+        out = P.shown(got["person:e1"])   # the hub account: a code host owner has no feed of its own (0304)
+        self.assertEqual(out["follow"]["address"], "https://huggingface.co/jdoe")
 
 
 class Shown(unittest.TestCase):
@@ -109,7 +109,8 @@ class Shown(unittest.TestCase):
             self.assertFalse(P.followable("x.com/jane", "x")["ready"])
 
     def test_code_owner_and_hub_org(self):
-        self.assertEqual(P.followable("github.com/jane", "code")["feed"], CODE + "jane.atom")
+        code = P.followable("github.com/jane", "code")   # <owner>.atom is members' activity (0304): no address
+        self.assertEqual((code["address"], code["feed"], code["ready"]), (None, None, False))
         self.assertIn("page watching", P.followable("huggingface.co/acmelab", "hub")["via"])
 
     def test_maker_carries_official_channels(self):

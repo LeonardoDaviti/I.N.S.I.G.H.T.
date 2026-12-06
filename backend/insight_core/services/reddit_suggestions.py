@@ -2,7 +2,9 @@
 
 Two reasons, read from what INSIGHT keeps (no request):
   - `joined`: a subreddit the account subscribes to on Reddit (the home feed's daily read of the subscriptions page,
-    db/repo_browser_sessions.subscriptions) that no source follows;
+    db/repo_browser_sessions.subscriptions) that no source follows, and whose posts in "Your Reddit feed" reached News
+    or a track at least JOINED_POSTS times in FEED_DAYS days (0304): joined alone is no reason, since an account
+    is joined to Reddit's own default and admin subreddits it never reads;
   - `feed`: a subreddit no source follows whose posts in "Your Reddit feed" reached News (the newest News run's rows)
     or a track at least FEED_POSTS times among the posts of the last FEED_DAYS days. The bar is NOT measured: a
     starting point, to be set from the counters once the feed has run for a while.
@@ -17,6 +19,7 @@ from typing import Any, Dict, List, Optional
 from psycopg import Cursor
 
 FEED_POSTS = 3          # unmeasured (see the module)
+JOINED_POSTS = 1        # a joined subreddit: this many of its feed posts in News or a track (0304)
 FEED_DAYS = 14
 HIDE_PREFIX = "reddit:"
 SITE = "reddit"
@@ -66,8 +69,11 @@ def suggestions(cur: Cursor, *, now: Optional[datetime] = None, limit: int = SHO
                                               "posts": []})
 
     for name in joined:
-        if name.lower() not in followed:
-            row(name)["reasons"].append("joined")
+        if name.lower() not in followed and len(hits.get(name.lower()) or []) >= JOINED_POSTS:
+            found = row(name)
+            found["reasons"].append("joined")
+            found["posts"] = (hits.get(name.lower()) or [])[:5]
+            found["feed_posts"] = len(hits.get(name.lower()) or [])
     for sub, posts in hits.items():
         if sub and sub not in followed and len(posts) >= FEED_POSTS:
             found = row(sub)
@@ -81,6 +87,9 @@ def suggestions(cur: Cursor, *, now: Optional[datetime] = None, limit: int = SHO
         why = []
         if "joined" in found["reasons"]:
             why.append("You joined it on Reddit")
+            if "feed" not in found["reasons"]:
+                why.append(f"{found['feed_posts']} of its posts in your Reddit feed reached News or a track in "
+                           f"{FEED_DAYS} days")
         if "feed" in found["reasons"]:
             why.append(f"{found['feed_posts']} of its posts in your Reddit feed reached News or a track in "
                        f"{FEED_DAYS} days")

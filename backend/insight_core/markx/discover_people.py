@@ -2,14 +2,18 @@
 
   (a) **authors**: the accounts your in-track and News posts quote, repost, @mention or link (X, Bluesky, Telegram,
       YouTube, a code host's owner, a model hub's org), keyed as the scout keys them (scout.key_of);
-  (b) **makers**: the makers (entity_facts) of the entities those posts name, with the channels markx/official.py
-      found for them (never a new search here).
+  (b) **makers**: the makers (entity_facts) of the entities those posts are about (a subject or actor mention), with
+      the channels markx/official.py found for them (never a new search here); a maker with no channel to follow, or
+      one you follow (its channel, its site's host, or the maker as a person), is left out.
 
 The posts: each topic track's posts in the last WITHIN_DAYS (track_feed.track_posts) and the News rows' first seen in
-the window. Ranked by posts, then tracks, then key; kept with 2+ posts from MIN_SOURCES of your sources. Never one you
-follow, hid in Discover, a reference/app/document address, or a platform that is no person. An account is a person's
-only by the owner's yes in mx_entity_handles (handles.py's rule); a person's accounts fold into `person:<id>`, and a
-person you follow under any account is left out. Each suggestion carries the address Follow sends through the add path.
+the window. Ranked by pieces (a post; one piece cross-posted to two places is one), then posts, tracks, key; kept with
+2+ pieces from MIN_SOURCES of your voices (a confirmed voice's channels, and sources carrying one piece, are one voice;
+0304). Never one you follow, hid in Discover (here, or as main-source's row of the same account), a
+reference/app/document address, or a platform that is no person. An account is a person's only by the owner's yes in
+mx_entity_handles (handles.py's rule); a person's accounts fold into `person:<id>`, and a person you follow under any
+account is left out. Each suggestion carries the address Follow sends through the add path; a code host owner has none
+of its own (its .atom is members' activity), so a person's other account or own site is used, else no address.
 Nothing here adds a source.
 
     rows = hits(cur, now)                       # what the posts say (SQL), Hit rows
@@ -18,6 +22,7 @@ Nothing here adds a source.
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -49,6 +54,7 @@ class Hit:
     at: Optional[datetime] = None
     name: str = ""       # a maker's name; an account's handle otherwise
     source_id: str = ""  # the post's source
+    voice: str = ""      # the source's voice (its confirmed voice, else the source): one writer's channels count once
 
 
 @dataclass
@@ -57,7 +63,9 @@ class Suggestion:
     word: str
     name: str
     posts: Set[str] = field(default_factory=set)
-    sources: Set[str] = field(default_factory=set)
+    stories: Set[str] = field(default_factory=set)    # the posts as pieces: a cross-post (same title) is one
+    sources: Set[str] = field(default_factory=set)    # the voices naming it (a writer's two channels are one)
+    carried: Dict[str, Set[str]] = field(default_factory=lambda: defaultdict(set))   # piece -> its voices
     accounts: Set[str] = field(default_factory=set)   # the keys folded into it (one person's accounts)
     tracks: Set[str] = field(default_factory=set)
     news: Set[str] = field(default_factory=set)
@@ -79,8 +87,10 @@ def followable(key: str, word: str) -> Dict[str, Any]:
     if word == "youtube":
         return {"address": address, "via": "feed finder (the channel's feed)", "feed": None, "ready": True}
     if word == "code":
-        return {"address": address, "via": "feed finder (the owner's activity feed), else page watching",
-                "feed": address.rstrip("/") + ".atom", "ready": True}
+        # 0304: a code host owner's feed (<owner>.atom) is its members' activity, or empty for an organisation
+        # (measured: 0 entries): nothing to follow there. Its site or blog, when known, is the address (`shown`).
+        return {"address": None, "via": "none: a code host owner's feed is its members' activity; follow its site, "
+                "or a repository's releases", "feed": None, "ready": False}
     return {"address": address, "via": "feed finder, else page watching", "feed": None, "ready": True}
 
 
@@ -168,6 +178,27 @@ def people(cur: Any) -> People:
 
 # ---- the ranking (pure) ---------------------------------------------------------------------------------------
 
+_WORDS = re.compile(r"[^0-9a-z]+")
+PIECE_WORDS = 4        # a title this many words or longer names one piece wherever it is posted
+
+
+def piece(h: Hit) -> str:
+    """The piece a post is: its title's words when the title is long enough to be one piece's (the same roundup
+    cross-posted to two places is one), else the post itself."""
+    words = [w for w in _WORDS.split((h.title or "").casefold()) if w]
+    return "title:" + " ".join(words) if len(words) >= PIECE_WORDS else "post:" + h.post_id
+
+
+def voices(s: Suggestion) -> int:
+    """The voices naming a suggestion, the sources carrying one piece (a cross-post) counted as one."""
+    groups: List[Set[str]] = []
+    for vs in s.carried.values():
+        joined = [g for g in groups if g & vs]
+        merged = set(vs).union(*joined)
+        groups = [g for g in groups if not (g & vs)] + [merged]
+    return len(groups) if groups else len(s.sources)
+
+
 def rank(hits: Iterable[Hit], *, skip: Callable[[str, str], bool] = lambda k, w: False,
          people: Optional[People] = None, min_posts: int = MIN_POSTS, min_sources: int = MIN_SOURCES,
          limit: int = LIMIT) -> List[Suggestion]:
@@ -190,8 +221,10 @@ def rank(hits: Iterable[Hit], *, skip: Callable[[str, str], bool] = lambda k, w:
         if s is None:
             s = by[key] = Suggestion(key, h.word, name or key.split("/", 1)[-1])
         s.accounts.add(h.key)
-        if h.source_id:
-            s.sources.add(h.source_id)
+        s.stories.add(piece(h))
+        if h.voice or h.source_id:
+            s.sources.add(h.voice or h.source_id)
+            s.carried[piece(h)].add(h.voice or h.source_id)
         if (key, h.post_id, h.how) not in seen:
             seen.add((key, h.post_id, h.how))
             s.hows[h.how] += 1
@@ -202,13 +235,18 @@ def rank(hits: Iterable[Hit], *, skip: Callable[[str, str], bool] = lambda k, w:
         if h.post_id not in s.posts:
             s.posts.add(h.post_id)
             s.evidence.append(h)
-    out = [s for s in by.values()
-           if len(s.posts) >= 2 and len(s.sources) >= min_sources]   # 2+ of your sources only (0276)
+    out = [s for s in by.values()   # 2+ pieces from 2+ of your voices (0276; a cross-post is one, 0304)
+           if len(s.stories) >= 2 and voices(s) >= min_sources]
     for s in out:
         s.evidence.sort(key=lambda h: h.at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
         s.evidence = s.evidence[:EVIDENCE]
-    out.sort(key=lambda s: (-len(s.posts), -len(s.tracks), s.key))
+    out.sort(key=lambda s: (-len(s.stories), -len(s.posts), -len(s.tracks), s.key))
     return out[:limit]
+
+
+def followable_channels(channels: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A maker's official channels that can still be followed: with an address, not refused or undone (0304)."""
+    return [c for c in channels if _address(c) and c.get("state") not in ("refused", "undone")]
 
 
 def shown(s: Suggestion, channels: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
@@ -218,22 +256,52 @@ def shown(s: Suggestion, channels: Sequence[Dict[str, Any]] = ()) -> Dict[str, A
     why = f"{len(s.posts)} of your posts in 30 days" + (f" in {', '.join(tracks)}" if tracks else "") + \
           (f"{' and' if tracks else ' in'} News ({len(s.news)})" if s.news else "")
     out = {"key": s.key, "kind": "maker" if s.word == "maker" else "author", "platform": s.word, "name": s.name,
-           "posts": len(s.posts), "sources": len(s.sources), "accounts": sorted(s.accounts) if s.word != "maker" else [],
+           "posts": len(s.posts), "sources": voices(s), "accounts": sorted(s.accounts) if s.word != "maker" else [],
            "tracks": tracks, "news": len(s.news), "how": dict(s.hows), "why": why,
            "evidence": [{"post_id": h.post_id, "title": h.title, "url": h.url, "where": h.where, "how": h.how,
                          "at": h.at.isoformat() if h.at else None} for h in s.evidence]}
     if s.word == "maker":
         out["channels"] = [{"key": c.get("key"), "kind": c.get("kind"), "state": c.get("state"),
-                            "address": (c.get("follow") or {}).get("address") if isinstance(c.get("follow"), dict)
-                            else c.get("follow"), "source_id": c.get("source_id")} for c in channels]
+                            "address": _address(c), "source_id": c.get("source_id")} for c in channels]
         out["follow"] = None if not channels else {"via": "official channels (INSIGHT_OFFICIAL)",
                                                    "ready": any(c.get("state") in ("proven", "would_add", "added")
                                                                 for c in channels)}
     else:
-        account = s.key if not s.key.startswith("person:") else sorted(s.accounts)[0]
-        got = person_key("https://" + account)
-        out["follow"] = followable(account, got[1] if got else s.word)
+        out["follow"] = author_follow(s, channels)
     return out
+
+
+def author_follow(s: Suggestion, channels: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+    """Where an author is followed: one of its accounts that has a feed of its own (a code host owner's has none,
+    0304), else its own site's channel when known (`channels`: the person's official channels), else no address."""
+    accounts = [s.key] if not s.key.startswith("person:") else sorted(s.accounts)
+    words = {a: _word(a, s.word) for a in accounts}
+    for a in sorted(accounts, key=lambda a: (words[a] == "code", a)):
+        got = followable(a, words[a])
+        if got["address"]:
+            return got
+    site = next((c for c in channels if c.get("kind") == "section" and _address(c)
+                 and c.get("state") not in ("refused", "undone")), None)
+    if site is not None:
+        return {"address": _address(site), "via": "its own site (official channels)", "feed": None, "ready": True}
+    return followable(accounts[0], words[accounts[0]])
+
+
+HANDLE_WORDS = {"x": "x", "github": "code", "hf": "hub", "telegram": "telegram", "bluesky": "bluesky"}
+
+
+def _word(account: str, default: str) -> str:
+    """An account key's platform word: the scout's, else by its handle platform (a folded person's other account)."""
+    got = person_key("https://" + account)
+    if got:
+        return got[1]
+    h = handle_of(account)
+    return HANDLE_WORDS.get(h[0], default) if h else default
+
+
+def _address(c: Dict[str, Any]) -> Optional[str]:
+    f = c.get("follow")
+    return (f or {}).get("address") if isinstance(f, dict) else f
 
 
 # ---- what the posts say (SQL) ---------------------------------------------------------------------------------
@@ -274,9 +342,13 @@ def hits(cur: Any, now: datetime, *, days: int = WITHIN_DAYS,
         return []
     platforms = scout._platforms(cur)
     cur.execute(f"""SELECT p.id::text, COALESCE(p.title, ''), p.url, {tracks._date('p')}, s.handle_or_url,
-                           ({byline.retweet_sql('p')} OR {byline.reposted_sql('p')}), p.source_id::text
-                      FROM posts p JOIN sources s ON s.id = p.source_id WHERE p.id = ANY(%s::uuid[])""", (ids,))
-    meta = {pid: (title, url, at, own, bool(rt), sid) for pid, title, url, at, own, rt, sid in cur.fetchall()}
+                           ({byline.retweet_sql('p')} OR {byline.reposted_sql('p')}), p.source_id::text, v.id::text
+                      FROM posts p JOIN sources s ON s.id = p.source_id
+                      LEFT JOIN voices v ON v.id = s.voice_id AND v.confirmed_at IS NOT NULL AND v.removed_at IS NULL
+                     WHERE p.id = ANY(%s::uuid[])""", (ids,))
+    # a confirmed voice of 2+ channels (a writer's newsletter and the site it cross-posts to) is one voice (0304)
+    meta = {pid: (title, url, at, own, bool(rt), sid, f"voice:{vid}" if vid else sid)
+            for pid, title, url, at, own, rt, sid, vid in cur.fetchall()}
     out: List[Hit] = []
 
     def add(pid: str, url: str, how: str) -> None:
@@ -284,13 +356,13 @@ def hits(cur: Any, now: datetime, *, days: int = WITHIN_DAYS,
         if got is None or pid not in meta:
             return
         key, word = got
-        title, purl, at, own, _, sid = meta[pid]
+        title, purl, at, own, _, sid, voice = meta[pid]
         if (own or "").split("://", 1)[-1].lower().removeprefix("www.").startswith(key):
             return                                   # a source naming itself
         for where in places[pid]:
-            out.append(Hit(pid, where, key, word, how, purl or url, title, at, key.split("/", 1)[-1], sid))
+            out.append(Hit(pid, where, key, word, how, purl or url, title, at, key.split("/", 1)[-1], sid, voice))
 
-    for pid, (_, url, _, _, rt, _) in meta.items():
+    for pid, (_, url, _, _, rt, _, _) in meta.items():
         if rt and url:
             add(pid, url, "repost")                 # a retweet's address is the original tweet: its author's
     cur.execute("""SELECT l.post_id::text, l.target_url, l.kind FROM post_links l
@@ -303,53 +375,92 @@ def hits(cur: Any, now: datetime, *, days: int = WITHIN_DAYS,
 
 
 def maker_hits(cur: Any, places: Dict[str, Set[str]], meta: Dict[str, Tuple]) -> List[Hit]:
-    """The makers of the entities the posts name (the current facts' maker, entity_facts' one owner), a post a maker."""
+    """The makers of the entities the posts are about (the current facts' maker, entity_facts' one owner), a post a
+    maker: only a mention in a subject or actor role (main-source's ACTOR_ROLES, 0304), never a passing one."""
+    from insight_core.services.discover_main_source import ACTOR_ROLES
     cur.execute("""SELECT DISTINCT m.post_id::text, f.maker_id::text, COALESCE(me.shown_name, me.name)
                      FROM mx_mentions_now m
                      JOIN mx_entity_facts f ON f.entity_id = m.entity_id AND f.superseded_at IS NULL
                      JOIN mx_entities me ON me.id = f.maker_id
-                    WHERE m.post_id = ANY(%s::uuid[]) AND f.maker_id IS NOT NULL AND me.status <> 'not_entity'""",
-                (list(places),))
+                    WHERE m.post_id = ANY(%s::uuid[]) AND f.maker_id IS NOT NULL AND me.status <> 'not_entity'
+                      AND m.role = ANY(%s)""", (list(places), list(ACTOR_ROLES)))
     out = []
     for pid, mid, name in cur.fetchall():
-        title, url, at, _, _, sid = meta.get(pid, ("", "", None, "", False, ""))
+        title, url, at, _, _, sid, voice = meta.get(pid, ("", "", None, "", False, "", ""))
         for where in places.get(pid, ()):
-            out.append(Hit(pid, where, f"maker:{mid}", "maker", "maker", url or "", title, at, name or "", sid))
+            out.append(Hit(pid, where, f"maker:{mid}", "maker", "maker", url or "", title, at, name or "", sid, voice))
     return out
 
 
-def _skip(cur: Any) -> Callable[[str, str], bool]:
-    """Followed (the scout's Followed) or hidden in Discover."""
+def hidden_as(key: str, hidden: Set[str]) -> bool:
+    """Whether a key was hidden ("Not interested") here or as main-source's row of the same channel (0304): one
+    answer hides x.com/<name> in People and main:x.com/<name> in main-source alike."""
+    from insight_core.services.discover_main_source import HIDE_PREFIX
+    k = key.lower()
+    bare = k.removeprefix(HIDE_PREFIX)
+    return bool({k, bare, HIDE_PREFIX + bare} & hidden)
+
+
+def _hidden(cur: Any) -> Set[str]:
     from insight_core.db.repo_stories import StoriesRepository
+    return {k.lower() for k in StoriesRepository.hidden(cur)}
+
+
+def channel_followed(c: Dict[str, Any], followed: Any) -> bool:
+    """Whether you follow a maker's official channel (markx/official.Chan as a book row): an account or a
+    repository as the scout's Followed says; a site's section when a source's address is on its publication host
+    (a section's host, never the whole registrable site: one company's other blogs are other publications, 0304)."""
     from insight_core.markx import scout
-    followed = scout._followed(cur)
-    hidden = StoriesRepository.hidden(cur)
+    key = (c.get("key") or "").lower().rstrip("/")
+    if not key:
+        return False
+    if c.get("kind") == "section":
+        host = key.split("/", 1)[0].removeprefix("www.")
+        return any(h == host or h.startswith((host + "/", host + "?")) for h in followed.handles)
+    return scout.is_followed(key, key.split("/", 1)[0], True, followed)
+
+
+def _skip(cur: Any, hidden: Optional[Set[str]] = None, followed: Any = None) -> Callable[[str, str], bool]:
+    """Followed (the scout's Followed) or hidden in Discover (here or in main-source)."""
+    from insight_core.markx import scout
+    followed = scout._followed(cur) if followed is None else followed
+    hidden = _hidden(cur) if hidden is None else hidden
 
     def skip(key: str, word: str) -> bool:
         if word == "maker":
             return False
         site = key.split("/", 1)[0]
-        return key in hidden or scout.is_followed(key, site, True, followed)
+        return hidden_as(key, hidden) or scout.is_followed(key, site, True, followed)
     return skip
 
 
 def suggestions(cur: Any, now: Optional[datetime] = None, *, limit: int = LIMIT, days: int = WITHIN_DAYS
                 ) -> Dict[str, Any]:
     """{window_days, posts, authors, makers, built_at}: each ranked list with its evidence and where it is followed.
-    A maker with a channel already followed (an `added` row, or a source on it) is left out."""
+    A maker is left out when you follow it (a channel `added`, a source on one or on its site, the maker as a person
+    you follow) or when none of its channels can be followed (0304)."""
     from insight_core.markx import official
     now = now or datetime.now(timezone.utc)
     places = window_posts(cur, now, days=days)
     rows = hits(cur, now, days=days, places=places)
-    ranked = rank(rows, skip=_skip(cur), people=people(cur), limit=limit * 2)
+    from insight_core.markx import scout
+    hidden, followed = _hidden(cur), scout._followed(cur)
+    skip, who = _skip(cur, hidden, followed), people(cur)
+    ranked = [s for s in rank(rows, skip=skip, people=who, limit=limit * 2) if not hidden_as(s.key, hidden)]
     makers = [s for s in ranked if s.word == "maker"]
-    book = official.book(cur, [s.key.split(":", 1)[1] for s in makers])
-    authors_out = [shown(s) for s in ranked if s.word != "maker"][:limit]
+    ids = [s.key.split(":", 1)[1] for s in ranked if s.key.startswith(("maker:", "person:"))]
+    book = official.book(cur, ids)
+    authors_out = [shown(s, book.get(s.key.split(":", 1)[1], []) if s.key.startswith("person:") else ())
+                   for s in ranked if s.word != "maker"][:limit]
     makers_out = []
     for s in makers:
-        chans = book.get(s.key.split(":", 1)[1], [])
-        if any(c.get("state") == "added" or c.get("source_id") for c in chans):
-            continue                                 # you follow its own channel already
+        mid = s.key.split(":", 1)[1]
+        chans = book.get(mid, [])
+        if mid in who.followed or any(c.get("state") == "added" or c.get("source_id") for c in chans) or any(
+                channel_followed(c, followed) for c in chans):
+            continue                                 # you follow it, or its own channel or site, already
+        if not followable_channels(chans):
+            continue                                 # nowhere to follow it
         makers_out.append(shown(s, chans))
     return {"window_days": days, "posts": len(places), "authors": authors_out, "makers": makers_out[:limit],
             "built_at": now.isoformat()}

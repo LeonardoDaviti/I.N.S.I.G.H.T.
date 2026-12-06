@@ -777,7 +777,9 @@ class Jobs:
         except Exception:  # noqa: BLE001 - the log only grows until the next fold
             log.exception("Kept views: folding the kept inputs' changes failed")
         log.info("Kept views: %s built %s in %.1f s (peak %.0f MB)", job, out.get("built"), seconds, peak.mb())
-        self._finish(job, {"ok": True, "seconds": seconds, "peak_mb": peak.mb(), **out})
+        if out.get("error"):   # a part of the build failed (it said so): a failed run Operations shows (0304)
+            log.error("Kept views: %s: %s", job, out["error"])
+        self._finish(job, {"ok": not out.get("error"), "seconds": seconds, "peak_mb": peak.mb(), **out})
         return out
 
     def tracks(self) -> Optional[Dict[str, Any]]:

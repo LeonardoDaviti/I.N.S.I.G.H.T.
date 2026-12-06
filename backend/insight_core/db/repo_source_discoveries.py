@@ -5,7 +5,9 @@
 - Pages and originals collected because of it (story_originals): linked by its posts, or in its posts' story.
 - Entities it named first (Mark X `mx_mentions_now`): whose earliest mention is one of its posts.
 
-Sorted as the source page shows them: what you followed first, then the most voices.
+Sorted as the source page shows them: what is open (a suggestion) first, then what you followed, each by the most
+voices; the open ones are never cut by the followed ones (0304). Followed is decided by publication host
+(SourceFacts.followed_hosts): following one blog of a company leaves its other publications open.
 """
 from __future__ import annotations
 
@@ -70,7 +72,8 @@ def source_discoveries(cur: Cursor, source_id: str, *, limit: int = LIMIT) -> Di
     LookupError when the source does not exist."""
     from insight_core.db.repo_discover import DiscoverRepository
     from insight_core.db.repo_stories import SourceFacts, StoriesRepository
-    from insight_core.utils.discover_rules import discover_open
+    from insight_core.utils.addresses import publication_of
+    from insight_core.utils.discover_rules import article_urls, discover_open
 
     cur.execute("SELECT id FROM sources WHERE id = %s", (source_id,))
     if cur.fetchone() is None:
@@ -82,22 +85,27 @@ def source_discoveries(cur: Cursor, source_id: str, *, limit: int = LIMIT) -> Di
     linked = {row[0]: row for row in cur.fetchall()}
 
     facts = SourceFacts(cur)
-    followed, accounts = facts.followed(), facts.followed_accounts()
+    followed, accounts, hosts = facts.followed(), facts.followed_accounts(), facts.followed_hosts()
     hidden = StoriesRepository.hidden(cur)
     cur.execute("SELECT id::text, created_at, COALESCE(NULLIF(btrim(settings->>'display_name'), ''), handle_or_url) "
                 "FROM sources")
     added = {row[0]: (row[1], row[2]) for row in cur.fetchall()}
 
     def follower(key: str, site: str, platform: bool) -> Optional[str]:
-        """The source that follows this key (its account, or its site), other than this one."""
+        """The source that follows this key (its account, its publication host, else its site), other than this one."""
+        host = publication_of(key.split("/", 1)[0])
+        on_site = None
         for other in added:
             if other == source_id:
                 continue
             if platform and facts.account.get(other) == key:
                 return other
-            if not platform and site and site in (facts.site.get(other), facts.handle_site.get(other)):
+            if not platform and host and host in (facts.host.get(other), facts.handle_host.get(other)):
                 return other
-        return None
+            if not platform and on_site is None and site and site in (facts.site.get(other),
+                                                                      facts.handle_site.get(other)):
+                on_site = other
+        return on_site
 
     sites: List[Dict[str, Any]] = []
     followed_here: List[Dict[str, Any]] = []
@@ -107,7 +115,8 @@ def source_discoveries(cur: Cursor, source_id: str, *, limit: int = LIMIT) -> Di
         platform = bool(row[2]) if row else "/" in key
         state = ("hidden" if key in hidden or site in hidden
                  else "open" if discover_open(key, site, platform, followed=followed, hidden=hidden,
-                                              followed_accounts=accounts) else "followed")
+                                              followed_accounts=accounts, followed_hosts=hosts,
+                                              articles=article_urls(found)) else "followed")
         first_linked = row[5] if row else None
         entry = {"key": key, "site": site, "platform": platform, "state": state,
                  "voices": len(found.get("voices") or []), "articles": int(row[4]) if row else None,
@@ -121,7 +130,7 @@ def source_discoveries(cur: Cursor, source_id: str, *, limit: int = LIMIT) -> Di
             if first_seen is not None and created is not None and created > first_seen:
                 followed_here.append({**entry["followed_source"], "key": key})
         sites.append(entry)
-    rank = {"followed": 0, "open": 1, "hidden": 2}
+    rank = {"open": 0, "followed": 1, "hidden": 2}
     sites.sort(key=lambda s: (rank[s["state"]], -s["voices"], -(s["articles"] or 0), s["key"]))
 
     originals: List[Dict[str, Any]] = []

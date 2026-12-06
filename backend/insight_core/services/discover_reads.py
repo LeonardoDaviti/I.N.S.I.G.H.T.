@@ -418,7 +418,9 @@ async def read_first_page(stories: Any, http: Any, registry: Any, *,
 
 def keep(db_url: str, *, stories: Any = None, http: Any = None, registry: Any = None,
          people: Optional[Callable[[str], Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """The jobs process's build (0206): Discover's answer rebuilt when due, its people kept, then `read_first_page`."""
+    """The jobs process's build (0206): Discover's answer rebuilt when due, its people kept, then `read_first_page`.
+    A failed people build is the run's `error` (jobs._keep records the run failed, so Operations shows it), and the
+    rest of the run still happens."""
     from insight_core.services.stories_service import StoriesService
     stories = stories or StoriesService(db_url)
     out: Dict[str, Any] = {"built": [], "follow": 0, "titles": 0}
@@ -426,6 +428,8 @@ def keep(db_url: str, *, stories: Any = None, http: Any = None, registry: Any = 
         stories.refresh()
         out["built"].append("answer")
     out["people"] = (people or keep_people)(db_url)
+    if out["people"].get("failed"):   # recorded as the run's error (Operations), not a good run's detail (0304)
+        out["error"] = "the people list was not built: " + str(out["people"]["failed"])
     if enabled():
         if http is None:
             from concurrent.futures import ThreadPoolExecutor
