@@ -808,13 +808,44 @@ class DiscoveriesDbTests(unittest.TestCase):
         from insight_core.db.repo_source_discoveries import source_discoveries
         found = source_discoveries(self.cur, str(self.linker))
         self.assertEqual([(s["key"], s["state"]) for s in found["sites"]],
-                         [(self.sites[0], "followed"), (self.sites[1], "open")], "what you followed first")
+                         [(self.sites[1], "open"), (self.sites[0], "followed")], "what is open first (0304)")
         self.assertEqual([f["id"] for f in found["followed_from_here"]], [str(self.followed)])
         self.assertEqual([o["url"] for o in found["originals"]], [f"https://{self.sites[1]}/b"])
         self.assertEqual(found["entities"], [])
-        self.assertEqual(found["sites"][1]["articles"], 1)
+        self.assertEqual(found["sites"][0]["articles"], 1)
         with self.assertRaises(LookupError):
             source_discoveries(self.cur, str(uuid.UUID(int=7)))
+
+    def test_open_rows_are_never_cut_by_followed_ones(self):
+        """0304: a big source linking many followed sites showed 0 open suggestions (followed first, cut at 50)."""
+        from insight_core.db.repo_source_discoveries import source_discoveries
+        got = source_discoveries(self.cur, str(self.linker), limit=1)
+        self.assertEqual([(s["key"], s["state"]) for s in got["sites"]], [(self.sites[1], "open")])
+        self.assertEqual((got["counts"]["open"], got["counts"]["followed"]), (1, 1))
+
+    def test_another_publication_of_a_followed_company_is_open(self):
+        """0304: following one blog of a company hid its other blogs; decided by publication host now. The company's
+        main host and a non-publishing host of it (an archive) stay followed (0248)."""
+        from insight_core.db.repo_source_discoveries import source_discoveries
+        from insight_core.utils.discover_rules import address_stamp
+        company = f"maker-{self.mark}.example"
+        insert = __import__("insight_core.tests._stories", fromlist=["insert_source"])
+        insert.insert_source(self.cur, "One blog", handle=f"https://devblog.{company}/feed")
+        pages = {f"security.{company}": f"https://security.{company}/blog/2100/a-finding",
+                 f"lists.{company}": f"https://lists.{company}/archives/2100/msg-1.html",
+                 company: f"https://{company}/en/newsroom/a-release"}
+        insert.insert_post(self.cur, self.linker, f"https://linker-{self.mark}.example/post-2",
+                           at=datetime.now(timezone.utc) - timedelta(days=2), links=list(pages.values()))
+        for key, url in pages.items():
+            self.cur.execute("INSERT INTO discover_addresses (url, key, site, platform, article, rules) "
+                             "VALUES (%s, %s, %s, false, true, %s) ON CONFLICT (url) DO NOTHING",
+                             (url, key, company, address_stamp({})))
+        found = [{"key": key, "voices": [["site:a", self.linker], ["site:b", None], ["site:c", None]],
+                  "sources": [[self.linker, False]], "articles": [[url, None]]} for key, url in pages.items()]
+        self.cur.execute("UPDATE system_settings SET value = %s::jsonb WHERE key = 'discover_counts'",
+                         (json.dumps({"found": found, "platforms": {}}),))
+        got = {s["key"]: s["state"] for s in source_discoveries(self.cur, str(self.linker))["sites"]}
+        self.assertEqual(got, {f"security.{company}": "open", f"lists.{company}": "followed", company: "followed"})
 
 
 class NextPageTests(unittest.TestCase):

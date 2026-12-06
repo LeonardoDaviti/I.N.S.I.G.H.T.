@@ -1153,8 +1153,10 @@ def _shown(it: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def suggestions(cur: Cursor, folder_id: Optional[Any] = None, *, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
-    """Passive sources with SUGGEST_MIN+ items judged `in` (not ✗ by the owner) in SUGGEST_DAYS days, per track:
-    [{track, track_name, source_id, source, n}], most first. Never a source switched off."""
+    """Passive sources with SUGGEST_MIN+ items judged `in` (not ✗ by the owner, not `checked_out` by the blind
+    check: Mark X Sources' count) in SUGGEST_DAYS days whose share of their posts in that window has a Wilson lower
+    bound of SUGGEST_SHARE or more (0304), per track: [{track, track_name, source_id, source, n, of, share, lower}],
+    the highest lower bound first. Never a source switched off."""
     from insight_core.db.repo_stories import switched_off
     now = now or datetime.now(timezone.utc)
     off = switched_off(cur)
@@ -1166,6 +1168,7 @@ def suggestions(cur: Cursor, folder_id: Optional[Any] = None, *, now: Optional[d
         kept = track_kept.suggestible(cur, t)   # the kept placement's suggestible items, else placed live
         got = kept if kept is not None else [it for it in placed(cur, t)["items"]
                                              if (it["verdict"] or it["label"] == "in") and it["label"] != "out"
+                                             and it.get("place") != "checked_out"
                                              and not it["active"] and it["source_id"] not in off]
         c: Counter = Counter()
         names = {}
@@ -1179,7 +1182,7 @@ def suggestions(cur: Cursor, folder_id: Optional[Any] = None, *, now: Optional[d
         total = _posts_since(cur, cands, now - timedelta(days=SUGGEST_DAYS))
         for sid in cands:
             n, of = c[sid], max(total.get(sid, 0), c[sid])
-            if n / of >= SUGGEST_SHARE - 1e-9:
+            if wilson(n, of) >= SUGGEST_SHARE - 1e-9:   # the lower bound, as SUGGEST_SHARE says (0304)
                 out.append({"track": t["folder_id"], "track_name": t["name"], "source_id": sid, "source": names[sid],
                             "n": n, "of": of, "share": round(n / of, 3), "lower": round(wilson(n, of), 3)})
     return sorted(out, key=lambda x: (-x["lower"], -x["n"], x["source_id"]))

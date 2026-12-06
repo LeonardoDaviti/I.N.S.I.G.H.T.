@@ -1117,9 +1117,12 @@ class StoriesService:
         saved = set(sources.of_kind("saved"))
         out, references, last, weight, grown = [], {}, {}, {}, {}
         linkers: Dict[str, Set[str]] = defaultdict(set)
+        from insight_core.utils.discover_rules import article_urls
+        accounts, hosts = sources.followed_accounts(), sources.followed_hosts()   # 0304: by publication host
         for s in counted["found"]:
             if not discover_open(s["key"], site_of(s["key"]), "/" in s["key"], followed=followed, hidden=hidden,
-                                 followed_accounts=sources.followed_accounts(), publication_sites=publication_sites):
+                                 followed_accounts=accounts, publication_sites=publication_sites,
+                                 followed_hosts=hosts, articles=article_urls(s)):
                 continue   # followed or hidden (a platform's key is its account, x.com/nn_teacher; a site's its host)
             names = {voice: sources.voice_name(voice, source_id or "") for voice, source_id in s["voices"]}
             linking = _linking(sources, ((v, i, v in s["roundups"]) for v, i in s["voices"]), s.get("sources", ()), saved)

@@ -252,6 +252,14 @@ class SourceFacts:
         handles = (unit(s, self.handle_host.get(i, "")) for i, s in self.handle_site.items())
         return {s for s in (*own, *handles) if s}
 
+    def followed_hosts(self) -> Set[str]:
+        """The publications you follow (0304): each publisher source's posts' host and every source's address host
+        (as `followed` takes sites). On a site of many publications (one company's blogs) following one hides no
+        other: discover_rules.discover_open compares a key's host with these, as main-source's `covers` compares a
+        page with what a source carries."""
+        own = (h for i, h in self.host.items() if self.kind.get(i) not in NOT_PUBLISHERS)
+        return {h for h in (*own, *self.handle_host.values()) if h}
+
     def selves(self, source_id: str) -> Set[str]:
         """A source's own names on a platform: its account's (t.me/<name>, x.com/<name>) and its publication's
         first word (<name>.substack.com). Its links to pages under one are self-links."""

@@ -74,15 +74,42 @@ def segments(url: str) -> List[str]:
 CONTAINER_SEGMENTS = frozenset({"c", "category", "categories", "tag", "tags"})
 # a first segment that is one thread or item, never a section (/t/<slug>/<id>)
 THREAD_SEGMENTS = frozenset({"t", "topic", "topics", "thread", "threads", "d", "discussion", "discussions"})
-# help, docs, status or file hosts: never a channel (0196)
+# help, docs, status or file hosts: never a channel (0196); a FAQ, jobs, learning, uptime or account host (0304)
 NOT_CHANNEL_HOSTS = re.compile(r"^(help|support|docs|doc|developer-docs|cdn|static|assets|status|download|downloads|"
-                               r"files|media|img|images|api|console|app|platform|dashboard|login|accounts|store|shop)\.")
+                               r"files|media|img|images|api|console|app|platform|dashboard|login|accounts|store|shop|"
+                               r"faq|faqs|jobs|careers|learn|uptime|account|myaccount|myactivity|signin|auth)\.")
+# a path segment of a page that publishes nothing (0304): an account's settings, a FAQ, jobs, a status or static file,
+# an about, legal, sign-in, pricing, download or shop page. A vocabulary of page kinds, never a list of sites.
+NOT_PUBLISHING_SEGMENTS = frozenset({
+    "account", "accounts", "myaccount", "settings", "preferences", "permissions", "profile", "faq", "faqs", "help",
+    "support", "jobs", "job", "careers", "career", "status", "static", "assets", "about", "about-us", "legal", "contact",
+    "login", "signin", "sign-in", "signup", "sign-up", "register", "pricing", "plans", "download", "downloads",
+    "waitlist", "store", "shop", "cart", "checkout"})
+# a first segment that names a region before the language (/intl/en_us/, /global/en/)
+REGION_SEGMENTS = frozenset({"intl", "global", "international", "worldwide", "ww", "world"})
+
+
+def _locale(segs: Sequence[str]) -> int:
+    """How many leading segments are a locale: up to two language-shaped or region segments (/us/en/, /global/en/,
+    /intl/en_us/), each only when a section and a page still follow it."""
+    n = 0
+    while n < 2 and n < len(segs) - 2 and (LANGUAGE.match(segs[n]) or segs[n] in REGION_SEGMENTS):
+        n += 1
+    return n
+
+
+def not_publishing(url: str) -> bool:
+    """A page that publishes nothing by its host's first label or a path segment (settings, FAQ, jobs, status...)."""
+    full = _full(url) or ""
+    host = host_of(full).removeprefix("www.")
+    return bool(NOT_CHANNEL_HOSTS.match(host)) or any(s.lower() in NOT_PUBLISHING_SEGMENTS for s in segments(full))
 
 
 def section_of(url: str) -> str:
-    """A page's section prefix: /blog/ of /blog/<slug> (no date or number), /en/blog/, /c/announcements/; else "/"."""
+    """A page's section prefix: /blog/ of /blog/<slug> (no date or number), /en/blog/, /us/en/newsroom/,
+    /c/announcements/; else "/"."""
     segs = [s.lower() for s in segments(url)]
-    lang = segs[:1] if segs and LANGUAGE.match(segs[0]) and len(segs) >= 3 else []
+    lang = segs[:_locale(segs)]
     rest = segs[len(lang):]
     if rest and rest[0] in CONTAINER_SEGMENTS:   # never the container alone
         return "/" + "/".join([*lang, rest[0], rest[1]]) + "/" if len(rest) >= 2 and not NUMBERISH.match(rest[1]) else "/"
@@ -224,6 +251,7 @@ class OwnPage:
     url: str                          # as a member carries it
     how: str                          # held | linked | main_link | source_page
     held_by: List[str] = field(default_factory=list)   # the members holding it as their own address
+    held_ids: List[str] = field(default_factory=list)  # their sources (a followed account reposting it carries it)
 
 
 @dataclass
@@ -258,21 +286,98 @@ def _verdict(ch: Channel, pages: Sequence[str], sources: Sequence[Src]) -> Tuple
     return "missing", None
 
 
-def judge(events: Sequence[Event], sources: Dict[str, Src]) -> List[Dict[str, Any]]:
-    """The rows: one per (kind, channel), each with its events, the most events first, then the latest. Pure."""
+# ---- the event's own page: is it the event's, and does its channel publish (0304) ----------------------
+
+MATCH_DAYS = 14                   # a dated page this near the event's first post is the event's
+_DATE = re.compile(r"(?<!\d)((?:19|2\d)\d\d)[/_-]?(0[1-9]|1[0-2])(?:[/_-]?(0[1-9]|[12]\d|3[01]))?(?!\d)")
+_TOKENS = re.compile(r"[^0-9a-z]+")
+STOP_WORDS = frozenset({"the", "and", "for", "with", "from", "into", "our", "its", "his", "her", "their", "your", "you",
+                        "new", "now", "how", "what", "why", "who", "are", "was", "has", "have", "this", "that", "more",
+                        "about", "after", "over", "out", "all", "any", "can", "will", "not", "but", "per", "via",
+                        "html", "htm", "php", "aspx", "index", "page", "post", "blog", "news", "press", "release",
+                        "releases", "announces", "announcing", "update", "updates", "introducing", "en", "us"})
+TESTED_OK = ("feed", "page")      # a channel whose follow test found something to follow
+
+
+def page_date(url: str) -> Optional[Tuple[datetime, bool]]:
+    """The date a page's address carries (/2026/12/02/, 2026-12-02, 20261202, /2026/12/), with whether it has a day."""
+    m = _DATE.search(urllib.parse.urlparse(_full(url) or url).path)
+    if not m:
+        return None
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3) or 1)
+    try:
+        return datetime(y, mo, d, tzinfo=timezone.utc), bool(m.group(3))
+    except ValueError:
+        return None
+
+
+def _stems(text: str, skip: Iterable[str] = ()) -> Set[str]:
+    """A text's words as compared: 2+ letters, not a number or a stop word, the first five letters of a long one."""
+    no = set(skip)
+    out = set()
+    for w in _TOKENS.split((text or "").lower()):
+        if len(w) < 2 or w.isdigit() or w in STOP_WORDS or w in no:
+            continue
+        out.add(w[:5])
+    return out
+
+
+def matches_event(url: str, headline: str, first_at: Optional[datetime], *, days: int = MATCH_DAYS) -> bool:
+    """Whether a page is the event's by its address: a date in it near the event's first post, or (no date) a word
+    of its last segments in the event's headline (the site's own name words aside). A page dated far from the
+    event is another one's. Pure."""
+    dated = page_date(url)
+    if dated is not None and first_at is not None:
+        at, day = dated
+        return abs((first_at - at).total_seconds()) <= (days + (0 if day else 31)) * 86400
+    full = _full(url) or url
+    host = host_of(full).removeprefix("www.")
+    segs = [s for s in segments(full) if not LANGUAGE.match(s)][-2:]
+    words = _stems(" ".join(segs), skip=host.split("."))
+    return bool(words & _stems(headline, skip=host.split(".")))
+
+
+def fits(own: OwnPage, ch: Channel, ev: Event, sources: Dict[str, Src],
+         tested: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether an own page may stand for its event's channel (0304): never one a followed account already carries
+    (a repost: `held_ids`, not an aggregator's or Saved's); on a site, a publishing page (not_publishing) that is the
+    event's (matches_event; a page a member post sits at, `held`, is the event's by itself) in an announcing section
+    (announcing) or a channel whose follow test found a feed or a page."""
+    for sid in own.held_ids:
+        s = sources.get(sid)
+        if s is not None and s.enabled and s.kind not in ("hn", "saved", "reddit"):
+            return False
+    if ch.kind == "account":
+        return True
+    if not_publishing(own.url) or (own.how != "held" and not matches_event(own.url, ev.headline, ev.first_at)):
+        return False
+    test = (tested or {}).get(ch.key) or {}
+    return announcing(own.url) != NOTHING or test.get("label") in TESTED_OK
+
+
+def judge(events: Sequence[Event], sources: Dict[str, Src], *, tested: Optional[Dict[str, Any]] = None,
+          in_tracks: Iterable[str] = ()) -> List[Dict[str, Any]]:
+    """The rows: one per (kind, channel), each with its events and its `fit` (announcing: an event's page is in an
+    announcing section; tracks: its events' posts in a topic track), the most events first, then the latest
+    (`page` ranks by fit). An event's channel is that of its best evidenced own page that `fits`. Pure."""
     groups: Dict[Tuple[str, str], Dict[str, Any]] = {}
     srcs = list(sources.values())
+    tracked = set(in_tracks)
 
     def add(kind: str, ch: Channel, src: Optional[Src], ev: Event, own: Optional[OwnPage]) -> None:
         g = groups.setdefault((kind, ch.key), {
             "key": HIDE_PREFIX + ch.key, "kind": kind,
             "channel": {"key": ch.key, "kind": ch.kind, "platform": ch.platform, "url": ch.url, "prefix": ch.prefix},
-            "source": None, "actors": Counter(), "events": []})
+            "source": None, "actors": Counter(), "events": [], "fit": {"announcing": False, "tracks": 0}})
         if src is not None and g["source"] is None:
             g["source"] = {"id": src.id, "name": src.name, "enabled": src.enabled, "watch": src.watch}
         g["actors"][(ev.actor, ev.actor_name)] += 1
         if any(e["story"] == ev.story for e in g["events"]):
             return
+        if own is not None and (ch.kind == "account" or announcing(own.url) != NOTHING):
+            g["fit"]["announcing"] = True
+        if any(p.get("id") in tracked for p in ev.posts):
+            g["fit"]["tracks"] += 1
         g["events"].append({"story": ev.story, "headline": ev.headline, "event_type": ev.event_type,
                             "voices": ev.voices, "first_at": ev.first_at.isoformat() if ev.first_at else None,
                             "own_page": ({"url": own.url, "how": own.how, "held_by": own.held_by} if own else None),
@@ -292,9 +397,11 @@ def judge(events: Sequence[Event], sources: Dict[str, Src]) -> List[Dict[str, An
         verdicts = [(ch, owns, *_verdict(ch, [o.url for o in owns], srcs)) for ch, owns in channels.values()]
         if any(kind is None for _, _, kind, _ in verdicts):
             continue                                         # its source is followed
-        if verdicts:                                         # the best evidenced own page's channel
-            ch, owns, kind, src = verdicts[0]
-            add(kind, ch, src, ev, owns[0])
+        for ch, owns, kind, src in verdicts:                 # the best evidenced own page's channel that fits
+            fit = [o for o in owns if fits(o, ch, ev, sources, tested)]
+            if fit:
+                add(kind, ch, src, ev, fit[0])
+                break
     rows = []
     for g in groups.values():
         (actor, name), _ = g.pop("actors").most_common(1)[0]
@@ -442,6 +549,7 @@ def _own_pages(st: Any, actor: str, addresses: Set[str]) -> List[OwnPage]:
 
     raw: Dict[str, str] = {}
     held: Dict[str, List[str]] = defaultdict(list)
+    held_ids: Dict[str, List[str]] = defaultdict(list)
     linked: Dict[str, Set[str]] = defaultdict(set)
     main: Set[str] = set()
     for i in st.ids:
@@ -454,6 +562,7 @@ def _own_pages(st: Any, actor: str, addresses: Set[str]) -> List[OwnPage]:
         for u in P.own_pages(m):
             if own(u):
                 held[u].append(m.src_name)
+                held_ids[u].append(m.src)
         for u in set(P.links(m)):
             if own(u):
                 linked[u].add(i)
@@ -471,7 +580,7 @@ def _own_pages(st: Any, actor: str, addresses: Set[str]) -> List[OwnPage]:
         if how is None:
             continue
         seen.add(u)
-        out.append(OwnPage(raw.get(u, "https://" + u), how, held.get(u, [])))
+        out.append(OwnPage(raw.get(u, "https://" + u), how, held.get(u, []), held_ids.get(u, [])))
     return out
 
 
@@ -611,7 +720,18 @@ def scan(cur: Any, now: datetime, *, within: int = WITHIN_DAYS, picked: Optional
     sources = _sources(cur)
     sites = {ch.site for ev in evs for o in ev.pages if (ch := channel_of(o.url)) is not None and ch.kind == "site"}
     sources = _with_sections(cur, sources, sites)
-    return {"rows": judge(evs, sources), "checked": checked, "events": len(evs)}
+    return {"rows": judge(evs, sources, tested=tests(cur), in_tracks=_in_tracks(cur, evs)), "checked": checked,
+            "events": len(evs)}
+
+
+def _in_tracks(cur: Any, evs: Sequence[Event]) -> Set[str]:
+    """The events' posts placed in a topic track (mx_track_places, place 'track'): a row your tracks care about."""
+    ids = sorted({p["id"] for ev in evs for p in ev.posts if p.get("id")})
+    if not ids:
+        return set()
+    cur.execute("SELECT DISTINCT post_id::text FROM mx_track_places WHERE place = 'track' AND post_id = ANY(%s::uuid[])",
+                (ids,))
+    return {pid for (pid,) in cur.fetchall()}
 
 
 def tests(cur: Any) -> Dict[str, Any]:
@@ -621,10 +741,24 @@ def tests(cur: Any) -> Dict[str, Any]:
 
 
 def page(found: Dict[str, Any], tested: Dict[str, Any], hidden: Set[str], *, limit: int = SHOWN) -> Dict[str, Any]:
-    """The answer: the rows not hidden, each with its channel's test, the first `limit`."""
-    rows = [dict(r, test=tested.get(r["channel"]["key"])) for r in found["rows"] if r["key"].lower() not in hidden]
+    """The answer: the rows not hidden (as this row, or as People's suggestion of the same account: 0304), each with
+    its channel's test, ranked by fit (`fit_score`) then as `judge` ordered them, the first `limit`."""
+    low = {h.lower() for h in hidden}
+    rows = [dict(r, test=tested.get(r["channel"]["key"])) for r in found["rows"]
+            if r["key"].lower() not in low and r["channel"]["key"].lower() not in low]
+    rows.sort(key=lambda r: -fit_score(r))
     return {"rows": rows[:limit], "total": len(rows), "checked": found["checked"], "events": found["events"],
             "within_days": WITHIN_DAYS}
+
+
+def fit_score(row: Dict[str, Any]) -> int:
+    """How well a row fits (0304), besides its events: an event's page in an announcing section (or an account),
+    its events' posts in a topic track, its follow test found a feed or a page; a test that found nothing counts
+    against it."""
+    fit = row.get("fit") or {}
+    label = (row.get("test") or {}).get("label")
+    return (int(bool(fit.get("announcing"))) + int(bool(fit.get("tracks"))) + int(label in TESTED_OK)
+            - int(label is not None and label not in TESTED_OK and row["channel"].get("kind") != "account"))
 
 
 # ---- the test (the web; background) -------------------------------------------------------------------

@@ -791,11 +791,49 @@ def site_unit(host: str, publication_sites: Iterable[str] = frozenset()) -> str:
 
 
 def discover_open(key: str, site: str, platform: bool, *, followed: Set[str], hidden: Set[str],
-                  followed_accounts: Set[str], publication_sites: Iterable[str] = frozenset()) -> bool:
-    """A key you neither follow nor hid: on a platform as that account, elsewhere as its site_unit."""
+                  followed_accounts: Set[str], publication_sites: Iterable[str] = frozenset(),
+                  followed_hosts: Optional[Set[str]] = None, articles: Iterable[str] = ()) -> bool:
+    """A key you neither follow nor hid: on a platform as that account, elsewhere as its site_unit. With
+    `followed_hosts` (SourceFacts.followed_hosts, 0304) a followed company site is decided by publication host: a
+    host of it you don't follow that is a publication of its own (own_publication: response.<company> with its /blog/,
+    security.<company>blog.<tld>) stays open; the company's main host and its other hosts (a mailing-list archive)
+    stay followed (0248)."""
     if platform:
         return not (key in followed_accounts or key in hidden)
-    return not (site_unit(key, publication_sites) in followed or key in hidden or site in hidden)
+    if key in hidden or site in hidden:
+        return False
+    unit = site_unit(key, publication_sites)
+    if unit not in followed:
+        return True
+    if followed_hosts is None or unit != site_of(unit):
+        return False                     # the site followed, or (a site of publications) this very publication
+    host = publication_of(key.split("/", 1)[0])
+    if host in followed_hosts or host == site_of(host):
+        return False
+    return own_publication(host, articles)
+
+
+def article_urls(found: Mapping[str, Any]) -> List[str]:
+    """A Discover count's article addresses (its `articles`: [url, ...] rows, or {url} cards)."""
+    out = []
+    for a in found.get("articles") or []:
+        u = a[0] if isinstance(a, (list, tuple)) and a else a.get("url") if isinstance(a, dict) else a
+        if isinstance(u, str):
+            out.append(u)
+    return out
+
+
+def own_publication(host: str, articles: Iterable[str] = ()) -> bool:
+    """Whether a host of a company's site is a publication of its own, by words only: a label of it (the registrable
+    name too) is or starts or ends with an announcing word (blog., <x>blog.<tld>, news<x>.), or half its articles
+    sit in an announcing section (main-source's announcing rule, /blog/, /news/). Pure."""
+    from insight_core.services.discover_main_source import ANNOUNCING_HOSTS, _says
+    labels = host.lower().split(".")[:-1]
+    if any(label == w or label.startswith(w) or label.endswith(w) for label in labels for w in ANNOUNCING_HOSTS
+           if len(w) >= 4):
+        return True
+    urls = [u for u in articles if u]
+    return bool(urls) and sum(1 for u in urls if _says(u, whole=True)[0]) * 2 >= len(urls)
 
 
 def suggestions(links: Iterable[Tuple[str, str, bool]], *, followed: Set[str], hidden: Set[str],

@@ -181,7 +181,7 @@ class Suggestions(Base):
                   "link": f"https://news.example.com/2026/11/story-{n}",
                   "permalink": f"/r/othersub/comments/os{n}/more_{n}/"} for n in (3, 4)]
         self.round(self.feed, FakeBrowser(statuses=[_status()], listings=[_listing(HOME + extra)]))
-        self.sessions.keep_subscriptions("reddit", ["examplesub", "fourthsub"], NOW)
+        self.sessions.keep_subscriptions("reddit", ["examplesub", "fourthsub", "thirdsub"], NOW)
         with psycopg.connect(self.url) as conn, conn.cursor() as cur:
             cur.execute("SELECT id::text FROM posts WHERE source_id = %s AND metadata->'reddit'->>'subreddit' = "
                         "'othersub'", (self.feed,))
@@ -194,13 +194,16 @@ class Suggestions(Base):
         status, page = call("GET", "/api/discover/reddit")
         self.assertEqual(status, 200)
         by = {r["subreddit"]: r for r in page["rows"]}
-        self.assertEqual(sorted(by), ["r/fourthsub", "r/othersub"])          # examplesub followed; thirdsub 1 < 3
+        # examplesub followed; fourthsub joined but none of its posts reached News or a track (0304: joined alone is
+        # no reason, the way an account is joined to a platform's default subreddits); thirdsub joined, 1 reached
+        self.assertEqual(sorted(by), ["r/othersub", "r/thirdsub"])
         self.assertEqual(by["r/othersub"]["reasons"], ["feed"])
         self.assertIn("3 of its posts in your Reddit feed reached News or a track in 14 days", by["r/othersub"]["why"])
-        self.assertEqual((by["r/fourthsub"]["reasons"], by["r/fourthsub"]["address"]),
-                         (["joined"], "https://www.reddit.com/r/fourthsub/"))
+        self.assertEqual((by["r/thirdsub"]["reasons"], by["r/thirdsub"]["address"]),
+                         (["joined"], "https://www.reddit.com/r/thirdsub/"))
+        self.assertIn("1 of its posts in your Reddit feed reached News", by["r/thirdsub"]["why"])
         self.assertEqual(page["feed_posts_bar"], reddit_suggestions.FEED_POSTS)
-        self.assertEqual(call("POST", "/api/sources/suggested/hide", body={"key": by["r/fourthsub"]["key"]})[0], 200)
+        self.assertEqual(call("POST", "/api/sources/suggested/hide", body={"key": by["r/thirdsub"]["key"]})[0], 200)
         self.assertEqual([r["subreddit"] for r in call("GET", "/api/discover/reddit")[1]["rows"]], ["r/othersub"])
         with psycopg.connect(self.url) as conn, conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM sources WHERE handle_or_url ILIKE '%%othersub%%'")
