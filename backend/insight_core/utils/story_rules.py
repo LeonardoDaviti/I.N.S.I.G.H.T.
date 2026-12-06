@@ -169,6 +169,46 @@ def date_alone(t: datetime) -> bool:
     return (t.hour, t.minute, t.second, t.microsecond) == (0, 0, 0, 0)
 
 
+def midnight_where_stated(t: datetime) -> bool:
+    """Midnight in the zone the date was given in ("00:00 -0800"): a date with a zone, no time of day. A stored
+    (UTC) time can't tell; only a date as read can."""
+    return (t.hour, t.minute, t.second, t.microsecond) == (0, 0, 0, 0)
+
+
+# A source whose dates mostly share one clock time (Stealth v10.68, 0305) gives dates, not times ("08:00" every
+# day). Read from its newest FIXED_CLOCK_POSTS dated posts that are not midnight UTC (those are dates already).
+FIXED_CLOCK_POSTS = 20
+FIXED_CLOCK_MIN = 4          # fewer: no signal (one or two round times happen)
+# this share at one clock time, or the hour after it (a zone's summer time). Measured on the 2026-12-05 News sample
+# (279 sources, 0305): 0.8 finds 3 of the 7 sources read by hand as giving dates, 0.6 all 7 and one more (a 15:00 that
+# may be a scheduled time); 0.5 adds scheduled publishing times (17:00 at 11 of 20).
+FIXED_CLOCK_SHARE = 0.6
+Clock = Tuple[int, int, int, int]   # (hour, minute, second, microsecond) in UTC
+
+
+def clock(t: datetime) -> Clock:
+    t = t.astimezone(timezone.utc) if t.tzinfo else t
+    return (t.hour, t.minute, t.second, t.microsecond)
+
+
+def fixed_clock(times: Iterable[datetime]) -> frozenset:
+    """The UTC clock times a source's dates are given at when they are no time of day: of `times` (its newest dated
+    posts, newest first; the first FIXED_CLOCK_POSTS read, midnight UTC left out), FIXED_CLOCK_SHARE or more at one
+    clock time or at the hour after it (summer time moves a fixed local clock by an hour). An empty set: its times are
+    times of day. Any clock value counts: 08:00, 12:00 and 05:00 alike."""
+    clocks = [clock(t) for t in times if not date_alone(t)][:FIXED_CLOCK_POSTS]
+    if len(clocks) < FIXED_CLOCK_MIN:
+        return frozenset()
+    best: frozenset = frozenset()
+    best_n = 0
+    for h, m, s, us in sorted(set(clocks)):
+        pair = {(h, m, s, us), ((h + 1) % 24, m, s, us)}
+        n = sum(1 for c in clocks if c in pair)
+        if n > best_n:
+            best, best_n = frozenset(c for c in pair if c in clocks), n
+    return best if best_n >= FIXED_CLOCK_SHARE * len(clocks) else frozenset()
+
+
 def title_key(title: Optional[str]) -> Optional[str]:
     words = WORD.findall(titles.title_key(title))
     return " ".join(words) if len(words) >= SAME_TITLE_MIN_WORDS else None

@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from insight_core.markx import names as N
+from insight_core.markx.pairing import span
 from insight_core.utils import voice
 
 LABELS = ("original", "new_facts", "opinion", "same", "not_this_story")
@@ -34,6 +35,10 @@ PAGE_KINDS = {"site", "hn", "saved", "youtube"}
 X_HOSTS = ("x.com", "twitter.com", "nitter.local")
 MAKER_ROLES = ("subject", "actor")
 ORG_TYPES = ("org",)
+# How the code found an original, best first (0305): the maker's own post or page wins over a page most members link,
+# a link post carrying the maker's page, and its staff's posts.
+ORIGINAL_ORDER = ("maker", "maker-page", "links", "maker-link", "staff")
+CARRIERS = frozenset({"hn", "reddit", "saved"})   # kinds whose post carries another's page: after the page's own post
 
 
 # ---- the members, as the code steps read them ---------------------------------------------------------
@@ -51,6 +56,8 @@ class Member:
     url: Optional[str] = None
     nurl: Optional[str] = None
     links: List[str] = field(default_factory=list)   # raw link targets, in order
+    precision: Optional[str] = None   # posts.published_precision: "date" / "month" span a day / month (`span`)
+    by: Optional[str] = None          # who wrote it when its feed did not (a repost's @author, a forward's channel)
 
 
 TEXT_CHARS = 8000        # a member's text the code steps read (words, shingles, own words)
@@ -68,14 +75,15 @@ def load_members(cur: Any, ids: Iterable[Any]) -> Dict[str, Member]:
         got = tasks.load_posts(cur, ids[n:n + LOAD_CHUNK])
         if not got:
             continue
-        cur.execute("SELECT id::text, url, normalized_url, published_at FROM posts WHERE id = ANY(%s::uuid[])",
-                    (list(got),))
+        cur.execute("""SELECT id::text, url, normalized_url, published_at, published_precision FROM posts
+                        WHERE id = ANY(%s::uuid[])""", (list(got),))
         extra = {r[0]: r[1:] for r in cur.fetchall()}
         for pid, p in got.items():
-            url, nu, published = extra.get(pid, (None, None, None))
+            url, nu, published, precision = extra.get(pid, (None, None, None, None))
             out[pid] = Member(id=pid, src=p.source_id, src_name=p.source, kind=p.kind, at=p.at, published=published,
                               title=p.title, text=(p.text or "")[:TEXT_CHARS], url=url, nurl=nu,
-                              links=[u for u, _ in p.links if u])
+                              links=[u for u, _ in p.links if u], precision=precision if published else None,
+                              by=p.by)
         del got
     return out
 
@@ -108,9 +116,26 @@ def squash(s: Optional[str]) -> str:
     return re.sub(r"\s+", " ", s or "").strip()
 
 
-def pub(p: Member) -> datetime:
-    """Published order: a saved page by the page's own date, every other post by when it was posted."""
-    return (p.published or p.at) if p.kind == "saved" else p.at
+def pub(p: Any) -> datetime:
+    """Its published time (posts.published_at; one with none, its own date), never when it was fetched or surfaced
+    (0305): what a sheet shows."""
+    return p.published or p.at
+
+
+def order(p: Any) -> datetime:
+    """Its place in published order: the latest its time can be, so a date alone never comes before a timed post of
+    its own day."""
+    return span(pub(p), getattr(p, "precision", None))[1]
+
+
+def before(a: Any, b: Any) -> bool:
+    """`a` was surely published before `b` (a date alone only before a day it is not)."""
+    return span(pub(a), getattr(a, "precision", None))[1] < span(pub(b), getattr(b, "precision", None))[0]
+
+
+def credit(p: Member) -> str:
+    """The name a sheet credits a member's words to: its writer when its feed did not write it, else its feed."""
+    return p.by or p.src_name
 
 
 def iso16(t: datetime) -> str:
@@ -264,6 +289,12 @@ class Makers:
             return True
         return self.is_maker(re.sub(r"\s+", "", (p.src_name or "").lower()), mk)
 
+    def own_source(self, p: Member, mk: Optional[str]) -> bool:
+        """The member's source is the maker itself (not its staff, nor one of its products' accounts)."""
+        if not mk:
+            return False
+        return self.of_name(p.src_name) == mk or self.is_maker(re.sub(r"\s+", "", (p.src_name or "").lower()), mk)
+
 
 # ---- one story's code steps -------------------------------------------------------------------------------
 
@@ -276,7 +307,7 @@ class Story:
         self._w: Dict[str, List[str]] = {}
         self._sh: Dict[str, Set[Tuple[str, ...]]] = {}
         self._lw: Dict[str, Set[str]] = {}
-        ids = sorted(posts, key=lambda i: (pub(by[i]), i))
+        ids = sorted(posts, key=lambda i: (order(by[i]), i))
         seen: Dict[Tuple[str, str], str] = {}
         keep: List[str] = []
         dup: Dict[str, List[str]] = defaultdict(list)
@@ -297,6 +328,7 @@ class Story:
         self.maker = self._maker()
         self.code: Dict[str, Tuple[str, str]] = {}
         self.how: Set[str] = set()
+        self.own_maker: Set[str] = set()   # maker hints that are the maker's own account (not its staff)
         self._originals()
         self._same()
         self._w, self._sh, self._lw = {}, {}, {}   # let them go: a page holds hundreds of stories at once
@@ -388,10 +420,13 @@ class Story:
                 src_is = True                                  # the maker's own account (a repost carrier keeps its url)
             if src_is:
                 k = self.ids.index(i)
-                earlier = [j for j in self.ids[:k] if self.code.get(j, ("", ""))[1] in ("maker", "maker-page", "links")]
+                earlier = [j for j in self.ids[:k] if self.code.get(j, ("", ""))[1] in ("maker", "maker-page", "links")
+                           and by[j].kind not in CARRIERS]     # an aggregator carrying its page never outranks it
                 if not earlier or self.own_words(i, self.ids[:k]) >= 25:
                     self.code[i] = ("original", "maker")
                     self.how.add("maker")
+                    if not P.by and (self.mk.own_source(P, mk) or self.is_maker(owner(nurl(P.url)))):
+                        self.own_maker.add(i)                  # the maker itself, not its staff nor a repost
             elif any(self.is_maker(owner(u)) for u in own_pages(P)) and P.kind in PAGE_KINDS:
                 self.code[i] = ("original", "maker-page")
                 self.how.add("maker-page")
@@ -408,8 +443,8 @@ class Story:
                     self.code[i] = ("original", "maker-link")
                     self.how.add("maker-link")
         pages: Dict[str, str] = {}                             # one original per page; the maker's own posts stay
-        for i in self.ids:
-            if self.code.get(i, ("",))[0] != "original" or self.code[i][1] == "maker":
+        for i in sorted(self.ids, key=lambda i: (by[i].kind in CARRIERS, self.ids.index(i))):   # the page's own post
+            if self.code.get(i, ("",))[0] != "original" or self.code[i][1] == "maker":         # before a carrier's
                 continue
             pg = (own_pages(by[i]) if by[i].kind in PAGE_KINDS or self.code[i][1] == "links" else set()) | \
                 ({self.main_link(i)} if self.code[i][1] == "maker-link" else set())
@@ -426,8 +461,10 @@ class Story:
             self.hint[i] = " [the maker's own account or staff]"
         self.origs = [i for i in self.ids if self.code.get(i, ("",))[0] == "original"]
         txt = lambda i: len(words(by[i].text)) >= 30
-        self.ref = next((i for i in self.origs if txt(i)), None) or next((i for i in self.ids if txt(i)), self.ids[0])
-        self.ref_is_original = self.ref in self.origs
+        found = self.found()                                   # the original by code, the maker's own post first
+        self.ref = next((i for i, _ in found if txt(i)), None) or (found[0][0] if found else None) or \
+            next((i for i in self.ids if txt(i)), self.ids[0])
+        self.ref_is_original = any(i == self.ref for i, _ in found)
         self.t0 = pub(by[self.ref]) if self.ref_is_original else None
         self.src_page = None                                   # no member is the source: the page members link
         if not self.origs:
@@ -436,6 +473,20 @@ class Story:
             ranked = sorted(c.items(), key=lambda x: (-x[1], x[0]))
             best = [u for u, n in ranked if n >= 2] + [u for u, _ in ranked if mk and self.is_maker(owner(u))]
             self.src_page = best[0] if best else None
+
+    def found(self) -> List[Tuple[str, str]]:
+        """The members the code found to be the original, best first, as (post, how): the maker's own post or page
+        before a page most members link, before a link post carrying the maker's page, before its staff's posts
+        (ORIGINAL_ORDER); of one kind, a page's own post before a carrier's (CARRIERS), then the earliest."""
+        got = [(i, self.code[i][1]) for i in self.ids if self.code.get(i, ("",))[0] == "original"]
+        got += [(i, "maker" if i in self.own_maker else "staff") for i in self.ids if i in self.hint]
+        rank = {h: n for n, h in enumerate(ORIGINAL_ORDER)}
+        return sorted(got, key=lambda x: (rank.get(x[1], len(rank)), self.by[x[0]].kind in CARRIERS,
+                                          self.ids.index(x[0])))
+
+    def is_before(self, i: str) -> bool:
+        """The member was surely published before the original (none before an earliest report)."""
+        return bool(self.ref_is_original and i != self.ref and before(self.by[i], self.by[self.ref]))
 
     def story_pages(self, k: int) -> Set[str]:
         s: Set[str] = set()
@@ -503,7 +554,7 @@ class Story:
             if i == self.ref:
                 continue
             P = self.by[i]
-            tag = " [before the original]" if self.t0 and pub(P) < self.t0 else ""
+            tag = " [before the original]" if self.is_before(i) else ""
             ln = (f"- id {self.mid(i)} [{P.src_name}, {P.kind}, {iso16(pub(P))}{self.who(i)}]{self.hint.get(i, '')}{tag} "
                   f"{(P.title or '')[:140]} :: {squash(P.text)[:700]}")
             if P.links:
@@ -559,7 +610,7 @@ def final(st: Story, raw: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]
         k = st.mid(i)
         if i in st.code:
             out[k] = {"label": st.code[i][0], "by": "code:" + st.code[i][1], "facts": [], "claims": [], "point": None,
-                      "haiku_label": None, "dropped": 0, "before": bool(st.t0 and pub(st.by[i]) < st.t0)}
+                      "haiku_label": None, "dropped": 0, "before": st.is_before(i)}
             continue
         if k not in raw:
             continue
@@ -583,7 +634,7 @@ def final(st: Story, raw: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]
                   "facts": [{k2: f.get(k2) for k2 in ("fact", "span", "correction", "about_story")} for f in facts],
                   "claims": [{"claim": c.get("claim"), "span": c.get("span")} for c in claims],
                   "dropped": len(allf) - len(facts), "point": o.get("point") if isinstance(o.get("point"), str) else None,
-                  "before": bool(st.t0 and pub(st.by[i]) < st.t0)}
+                  "before": st.is_before(i)}
     return out
 
 
@@ -594,7 +645,7 @@ def fact_lines(st: Story, fin: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]
     for i in st.ids:
         a = fin.get(st.mid(i)) or {}
         for f in a.get("facts") or []:
-            lines.append({"n": len(lines) + 1, "fact": f.get("fact") or "", "post": i, "src": st.by[i].src_name,
+            lines.append({"n": len(lines) + 1, "fact": f.get("fact") or "", "post": i, "src": credit(st.by[i]),
                           "correction": bool(f.get("correction")), "before": bool(a.get("before"))})
     return lines
 
@@ -630,32 +681,44 @@ def merged(lines: Sequence[Dict[str, Any]], answer: Optional[Dict[str, Any]]) ->
     return out
 
 
+def chosen_original(code: Optional[str], haiku: Sequence[str], earliest: str) -> Tuple[str, bool]:
+    """A sheet's original and whether it is one (0305): the code's (`Story.found`'s first: the maker's own post
+    first), else the earliest member Haiku labelled original, else the earliest report (not an original)."""
+    if code:
+        return code, True
+    if haiku:
+        return haiku[0], True
+    return earliest, False
+
+
 def build_sheet(st: Story, fin: Dict[str, Dict[str, Any]], answer: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """The sheet as data: what the page shows above the members."""
-    R = st.by[st.ref]
     rec = lambda i: fin.get(st.mid(i)) or {}
+    haiku = [i for i in st.ids if rec(i).get("label") == "original" and rec(i).get("by") == "haiku"]
+    ref, is_original = chosen_original(st.ref if st.ref_is_original else None, haiku, st.ref)
+    R = st.by[ref]
     facts = merged(fact_lines(st, fin), answer)
-    claims = [{"claim": c.get("claim"), "post": i, "source": st.by[i].src_name}
+    claims = [{"claim": c.get("claim"), "post": i, "source": credit(st.by[i])}
               for i in st.ids if rec(i).get("label") != "not_this_story" for c in rec(i).get("claims") or []]
     before_claims = [c for c in claims if rec(c["post"]).get("before")]
     related, seen = [], set()
     for i in st.ids:
         if rec(i).get("label") == "not_this_story":
-            k = (st.by[i].src_name, fold(st.by[i].title)[:80])
+            k = (credit(st.by[i]), fold(st.by[i].title)[:80])
             if k not in seen:
                 seen.add(k)
-                related.append({"post": i, "source": st.by[i].src_name, "title": (st.by[i].title or "")[:140]})
+                related.append({"post": i, "source": credit(st.by[i]), "title": (st.by[i].title or "")[:140]})
     return {
         "subject": st.subject(),
-        "original": {"post": st.ref, "is_original": st.ref_is_original, "title": R.title, "source": R.src_name,
+        "original": {"post": ref, "is_original": is_original, "title": R.title, "source": credit(R),
                      "at": pub(R).isoformat(), "text": squash(R.text)[:260],
-                     "also": [{"post": i, "source": st.by[i].src_name, "title": (st.by[i].title or "")[:80]}
-                              for i in st.origs if i != st.ref]},
+                     "also": [{"post": i, "source": credit(st.by[i]), "title": (st.by[i].title or "")[:80]}
+                              for i in dict.fromkeys(st.origs + haiku) if i != ref]},
         "source_page": st.src_page,
         "new_facts": [f for f in facts if not f["before"]],
         "before": {"facts": [f for f in facts if f["before"]], "claims": before_claims},
         "claims": [c for c in claims if not rec(c["post"]).get("before")],
-        "opinions": [{"point": rec(i).get("point"), "post": i, "source": st.by[i].src_name}
+        "opinions": [{"point": rec(i).get("point"), "post": i, "source": credit(st.by[i])}
                      for i in st.ids if rec(i).get("label") == "opinion"],
         "same": sum(1 for i in st.ids if rec(i).get("label") == "same"),
         "copies": sum(len(v) for v in st.dup.values()),
@@ -690,13 +753,13 @@ def dispute_lines(st: Story, fin: Dict[str, Dict[str, Any]]) -> List[Dict[str, A
             for f in items or []:
                 if f.get(key) and f.get("span"):
                     lines.append({"n": len(lines) + 1, "kind": kind, "text": f[key], "post": i,
-                                  "src": st.by[i].src_name, "quote": f["span"]})
+                                  "src": credit(st.by[i]), "quote": f["span"]})
     return lines
 
 
 def dispute_original(st: Story) -> Dict[str, Any]:
     R = st.by[st.ref]
-    return {"post": st.ref, "src": R.src_name, "title": squash(R.title)[:200], "text": squash(R.text)[:1500]}
+    return {"post": st.ref, "src": credit(R), "title": squash(R.title)[:200], "text": squash(R.text)[:1500]}
 
 
 def dispute_input(subject: str, original: Dict[str, Any], lines: Sequence[Dict[str, Any]]) -> Optional[str]:

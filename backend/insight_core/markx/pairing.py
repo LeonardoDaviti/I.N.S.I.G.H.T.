@@ -17,7 +17,7 @@ import logging
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit
 
@@ -96,6 +96,21 @@ def published_date(alias: str = "p") -> str:
 def ix_date(alias: str = "p") -> str:
     """Mark IX's time as SQL (published, else fetched): StoryPost.t's, News's window, Discover's and the statistics'."""
     return _form(IX_DATE, alias)
+
+
+def span(t: datetime, precision: Optional[str]) -> Tuple[datetime, datetime]:
+    """The earliest and latest a published time can be (posts.published_precision): a date alone ("date") spans its
+    day (UTC), a month alone its month, any other the time itself. Two posts are surely in order only when one's
+    latest is before the other's earliest; a date alone never comes before a timed post of its own day (0305)."""
+    if precision not in ("date", "month"):
+        return t, t
+    lo = t.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    if precision == "month":
+        lo = lo.replace(day=1)
+        hi = lo.replace(year=lo.year + lo.month // 12, month=lo.month % 12 + 1)
+    else:
+        hi = lo + timedelta(days=1)
+    return lo, hi - timedelta(microseconds=1)
 
 
 SOCIAL = {"t.me", "x.com", "twitter.com", "youtube.com", "reddit.com", "instagram.com", "facebook.com", "linkedin.com",
