@@ -2,7 +2,8 @@
 
 A query is read by `search_query(q)` (websearch_to_tsquery: English and Russian word forms, "phrases", -word,
 `or`; version words like "K3.1" also as their parts; a name and its version after it as a pair). It matches
-title (weighted most), source name and text; read state doesn't matter. Narrowing: a scope, one of Later,
+title (weighted most), source name and text; read state doesn't matter. Narrowing: a scope (a topic track: its
+posts, as its feed lists them), one of Later,
 Kept, History, News and Classics, the last N days. Newest first (keyset on the feed's sort key) or best
 (rank over the newest RANKED_MATCHES, paged by offset); 2+ words default to best. Unless the search is of one
 source, Later or Kept, a story shows once at its best-matching post. With Mark X on (`markx`) a post also
@@ -13,7 +14,7 @@ posts naming the query's entity, then title phrases first. Stored vectors carry 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -232,10 +233,23 @@ class SearchRepository:
     def __init__(self, reader: ReaderRepository | None = None):
         self.reader = reader or ReaderRepository(unread_window_days=None)
 
+    @staticmethod
+    def track_scope(cur: Cursor, query: SearchQuery) -> SearchQuery:
+        """The query with a topic track's folder scope restricted to the track's posts (markx/track_feed.restrict,
+        as /api/feed lists the track: 0307, a topic track has no sources, so its search found nothing); any other
+        scope, and Classics (cited by the scope's sources), as they came."""
+        if query.scope is None or query.scope.kind != "folder" or query.filter == "classics":
+            return query
+        from insight_core.markx import track_feed
+        scope = track_feed.restrict(cur, query.scope)
+        return query if scope is query.scope else replace(query, scope=scope)
+
     def search(self, cur: Cursor, query: SearchQuery, *, now: datetime, markx: bool = False
                ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         """One page of results and the next page's cursor (encoded), or None at the end. Under Classics the results
-        are classics; else feed rows. `markx`: a post also matches by its Mark X English layer."""
+        are classics; else feed rows. `markx`: a post also matches by its Mark X English layer. A topic track's
+        scope searches the track's posts, as its feed lists them (`track_scope`)."""
+        query = self.track_scope(cur, query)
         if query.filter != "classics" and query.cursor is None and query.offset == 0:
             found = self._by_address(cur, query)
             if found is not None:

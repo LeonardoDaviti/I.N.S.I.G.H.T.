@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import html as html_lib
+import json
 from contextlib import contextmanager
+from datetime import timedelta
 import uuid
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import urljoin
@@ -22,7 +24,8 @@ from insight_core.utils.byline import of_row as byline_of
 from insight_core.services.news_service import NewsService
 from insight_core.db.repo_post_parts import body, shown_title
 from insight_core.utils.media import post_media
-from insight_core.utils.post_links import body_hrefs
+from insight_core.utils.news_rules import NEWS_DAYS
+from insight_core.utils.post_links import body_hrefs, public_html
 from insight_core.utils.url_normalization import normalize_url
 from insight_core.utils.post_fields import link_kind, quote_byline_linked
 
@@ -91,9 +94,11 @@ class PostDetailService:
                 # the classics this post builds on: at most 2
                 background = self.news.background(cur, post_id) if row else []
                 story = self.story(cur, post_id, str(row[1])) if row else None
-                internal = self.internal_links(cur, post_id, row[2], _with_quoted(row[8], row[36]), row[7]) if row else {}
+                # keyed by the hrefs as the page gets them (public_html: absolute and public, 0307)
+                internal = self.internal_links(cur, post_id, row[2], _with_quoted(public_html(row[8], row[2]), row[36]),
+                                               row[7]) if row else {}
                 link = self.link(cur, row[40], story, row[2]) if row else None
-                news = self.news.row_of(cur, post_id, str(row[1])) if row else None
+                news = self.news_row(cur, post_id, str(row[1])) if row else None
                 # an aggregator's page names its own site (byline.aggregators), and its thread is linked (0280)
                 aggregator = bool(row) and str(row[1]) in aggregators(cur, [row[1]])
                 thread = discussion_header(cur, post_id, row[2], row[11]) if row else None
@@ -126,7 +131,8 @@ class PostDetailService:
             "title": title,
             "counts": counts,
             "content": content,
-            "content_html": html + row[26] if html and row[26] else html,
+            # its links public and absolute at output (the stored HTML as it came: 0307)
+            "content_html": public_html(html + row[26] if html and row[26] else html, row[2]),
             "media_urls": row[9] or [],
             "images": media["images"],
             "video": media["video"],
@@ -158,6 +164,31 @@ class PostDetailService:
             "teaser_reason": full_text.teaser_reason(row[11], url=row[2], title=row[6], content_html=row[8]),
         }
 
+    def news_row(self, cur: psycopg.Cursor, post_id: str, source_id: str) -> Optional[Dict[str, Any]]:
+        """The post's "In News" line: the row of the News the reader reads that holds it (Main's, else its
+        source's), as News shows it, or None. While Mark X has News (NewsService.rows_of) it is the Mark X row of
+        that run (0307: Mark IX's row named another headline in 21 of 25 rows and other counts):
+        {id, row (the News item's story.id: `/?view=news&row=<row>` targets it), title (its headline), voices,
+        lead_id, scope, mark "x", story (its main Mark X story)}; Mark IX's row (mark "ix", story None) only when
+        News itself reads Mark IX."""
+        run, _note = self.news.rows_of(cur)
+        if run is None:
+            got = self.news.row_of(cur, post_id, source_id)
+            return {**got, "row": got["id"], "mark": "ix", "story": None} if got else None
+        from insight_core.markx import news as mx_news
+        cur.execute("""SELECT id::text, posts FROM mx_news WHERE run_id = %s AND first_at >= %s AND posts @> %s::jsonb
+                        ORDER BY voices DESC, id LIMIT 1""",
+                    (run, self.news.clock() - timedelta(days=NEWS_DAYS), json.dumps([{"post_id": str(post_id)}])))
+        found = cur.fetchone()
+        if not found:
+            return None
+        for scope in ("all", f"source:{source_id}"):
+            for item in self.news.news_on(cur, scope, found[0], mx_run=run)["items"]:
+                return {"id": item["story"]["id"], "row": item["story"]["id"], "title": item["title"],
+                        "voices": item["story"]["voices"], "lead_id": item["id"], "scope": scope, "mark": "x",
+                        "story": mx_news.main_story({"posts": found[1] or []})}
+        return None
+
     @staticmethod
     def story(cur: psycopg.Cursor, post_id: str, source_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """The post's story as the feed row carries it (the same query), when it has 2+ voices, is a thread or
@@ -182,9 +213,11 @@ class PostDetailService:
                 if reply is None:
                     continue
                 reply["quotes_above"] = quoted is not None and quoted in in_story
-                reply["html"] = folded["html"] if reply["quotes_above"] else quote_byline_linked(content_html, quoted)
+                reply["html"] = public_html(folded["html"] if reply["quotes_above"]
+                                            else quote_byline_linked(content_html, quoted), url)
                 reply["internal_links"] = PostDetailService.internal_links(cur, str(reply_id), url,
-                                                                           _with_quoted(content_html, quoted), content)
+                                                                           _with_quoted(public_html(content_html, url),
+                                                                                        quoted), content)
         return story
 
     @staticmethod
