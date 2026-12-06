@@ -128,7 +128,6 @@ def _restart_limited_threads(db_url: str, dry_run: bool) -> Dict[str, Any]:
     return {"counts": {"threads read again": out["restarted"]}, "sample": sample}
 
 
-<<<<<<< HEAD
 def _reask_track_outs(db_url: str, dry_run: bool) -> Dict[str, Any]:
     from insight_core.scripts import reask_track_outs
     with _connect(db_url) as conn:
@@ -137,7 +136,8 @@ def _reask_track_outs(db_url: str, dry_run: bool) -> Dict[str, Any]:
               for s in out["sample"]]
     return {"counts": {"track outs asked again": out["judge"], "check outs asked again": out["checks"],
                        "new questions": out["added"], "held by the daily guard": out["held"]}, "sample": sample}
-=======
+
+
 def _mark_fixed_clocks(db_url: str, dry_run: bool) -> Dict[str, Any]:
     from insight_core.scripts import mark_fixed_clocks
     with _connect(db_url) as conn:
@@ -146,7 +146,6 @@ def _mark_fixed_clocks(db_url: str, dry_run: bool) -> Dict[str, Any]:
                **({"post_id": s["sample"][0]["post_id"], "url": s["sample"][0]["url"]} if s["sample"] else {})}
               for s in sorted(out["sources"], key=lambda s: -s["posts"])]
     return {"counts": {"posts made dates": out["posts"], "sources": len(out["sources"])}, "sample": sample}
->>>>>>> worktree-agent-a3ca298ed573d049b
 
 
 REPAIRS: Sequence[Repair] = (
@@ -175,18 +174,15 @@ REPAIRS: Sequence[Repair] = (
     Repair("restart_limited_threads", "v10.62", "Read again the threads a Reddit pause stopped",
            "Discussion threads stopped only because the browser was paused (a 429, the day's budget) are due again.",
            _restart_limited_threads),
-<<<<<<< HEAD
     Repair("reask_track_outs", "v10.67", "Ask again the track outs judged against another track",
            "Track and blind-check “out” verdicts since 2026-11-23, of every track, are asked again one track a call, "
            "the answer naming its track (a call of several tracks' questions had posts judged against another "
            "track). The old verdict stays until the new answer comes.",
            _reask_track_outs),
-=======
     Repair("mark_fixed_clocks", "v10.68", "Read a source's fixed clock time as a date",
            "A source whose dates nearly all share one clock time (08:00 every day) gives dates, not times: its posts "
            "at that time become dates, so they never set a story's start ahead of a timed report that day.",
            _mark_fixed_clocks),
->>>>>>> worktree-agent-a3ca298ed573d049b
 )
 
 
