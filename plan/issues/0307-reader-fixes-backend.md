@@ -44,7 +44,7 @@ plan/research/news-review-2026-12-05/REPORT.md found seven reader-visible faults
 4. **Search inside a topic track searches the track's posts** (`db/repo_search`). A folder scope is restricted as
    the feed restricts it (`markx/track_feed.restrict`: a topic track's items while Mark X is on; a plain folder
    reads its sources as before). Classics keep their source rule.
-5. **A hyphenated name reads as its spaced form too** (migration 0193). A word of the query with letters and digits
+5. **A hyphenated name reads as its spaced form too** (migration 0194). A word of the query with letters and digits
    side by side and a hyphen, no dot, not quoted, not excluded, in a query without `or`, is read as (the query as
    written | the query with that word's hyphens as spaces). "state-of-the-art" (no digit) reads as before.
 6. **"In News" comes from the News the reader reads** (`services/post_detail_service.news_row`). While Mark X has
