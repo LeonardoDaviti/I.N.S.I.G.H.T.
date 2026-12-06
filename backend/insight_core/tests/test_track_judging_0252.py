@@ -14,7 +14,7 @@ from unittest import mock
 from insight_core.markx import finders, repo, schemas, tasks, track_why, tracks, validate
 from insight_core.tests._db import insert_scratch_source, requires_test_db
 from insight_core.tests.test_markx_api import call
-from insight_core.tests.test_markx_tracks import _Tracks, unit, verdict
+from insight_core.tests.test_markx_tracks import ITS_TRACK, _Tracks, unit, verdict
 
 DAY = timedelta(days=1)
 NOW = datetime.now(timezone.utc)
@@ -33,8 +33,9 @@ class Verdicts(unittest.TestCase):
                  "We describe how our adapters translate tool calls between the planner and the sandbox, with tests.")
 
     def check(self, answer, q=None):
-        fit = {"subject": "the post", "fits": answer["in"], "matches": "tools and methods" if answer["in"] else None,
-               "excluded": None}   # a stated fit that agrees with `in`
+        fit = {"track": "Agent tooling", "subject": "the post", "fits": answer["in"],
+               "matches": "tools and methods" if answer["in"] else None,
+               "excluded": None}   # a stated fit that agrees with `in`, of its own track (0302)
         return validate.check("track", dict({"id": "x", "subtopic": None}, **fit, **answer),
                               self.Q if q is None else q)[1]
 
@@ -227,8 +228,8 @@ class NoVerdictNoOut(_Judging):
                       text="Our adapters translate tool calls between the planner and the sandbox, with tests.")
         self.plan()
         tid = self.row(p)["task"]
-        junk = {"id": "x", "subject": "a post", "fits": False, "matches": None, "excluded": None, "in": False,
-                "confidence": 0.0, "subtopic": None, "why": "Not applicable to this track."}
+        junk = {"id": "x", "track": ITS_TRACK, "subject": "a post", "fits": False, "matches": None, "excluded": None,
+                "in": False, "confidence": 0.0, "subtopic": None, "why": "Not applicable to this track."}
         status, body = self.answer((tid, junk))
         self.assertEqual((status, body["valid"]), (200, 0), body)
         self.assertEqual(self.row(p)["status"], "open", "asked once more")
@@ -276,13 +277,13 @@ class GuideUpgrade(_Judging):
         with mock.patch.object(tracks, "REASK_PER_DAY", 2):
             self.plan(days=None)
             first = {p: self.row(p) for p in (new, mid, old, ancient, labelled)}
-            self.assertEqual([p for p, r in first.items() if r["guide"] == "track-v3"], [new, mid], "newest first, 2")
+            self.assertEqual([p for p, r in first.items() if r["guide"] == "track-v4"], [new, mid], "newest first, 2")
             self.plan(days=None)
             self.assertEqual(self.row(old)["guide"], "track-v1", "the day's cap holds")
             self.cur.execute("UPDATE mx_track_items SET reasked_at = reasked_at - interval '25 hours' WHERE track_id = %s",
                              (self.folder,))
             self.plan(days=None)
-        self.assertEqual(self.row(old)["guide"], "track-v3", "the next day")
+        self.assertEqual(self.row(old)["guide"], "track-v4", "the next day")
         self.assertEqual(self.row(ancient)["guide"], "track-v1", f"older than {tracks.REASK_DAYS} days: kept as is")
         self.assertEqual(self.row(labelled)["guide"], "track-v1", "the owner's label decides: not asked")
         r = self.row(new)
@@ -295,7 +296,7 @@ class GuideUpgrade(_Judging):
         self.cur.execute("SELECT c.answer->>'why' FROM mx_calls c WHERE c.task_id = %s", (r["asked_before"][0],))
         self.assertEqual(self.cur.fetchone()[0], self.OLD_WHY, "kept")
         got = self.why(new)
-        self.assertEqual((got["guide"], got["waiting_again"]), ("track-v3", False))
+        self.assertEqual((got["guide"], got["waiting_again"]), ("track-v4", False))
         with mock.patch.object(tracks, "REASK_PER_DAY", 100):
             self.cur.execute("UPDATE mx_track_items SET reasked_at = reasked_at - interval '3 days' WHERE track_id = %s",
                              (self.folder,))

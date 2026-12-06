@@ -128,6 +128,16 @@ def _restart_limited_threads(db_url: str, dry_run: bool) -> Dict[str, Any]:
     return {"counts": {"threads read again": out["restarted"]}, "sample": sample}
 
 
+def _reask_track_outs(db_url: str, dry_run: bool) -> Dict[str, Any]:
+    from insight_core.scripts import reask_track_outs
+    with _connect(db_url) as conn:
+        out = reask_track_outs.run(conn, dry_run=dry_run)
+    sample = [{"label": f"{s['kind']}: {(s['why'] or '')[:120]}", "post_id": s["post_id"], "track_id": s["track_id"]}
+              for s in out["sample"]]
+    return {"counts": {"track outs asked again": out["judge"], "check outs asked again": out["checks"],
+                       "new questions": out["added"], "held by the daily guard": out["held"]}, "sample": sample}
+
+
 REPAIRS: Sequence[Repair] = (
     Repair("hide_listing_pages", "v10.35", "Hide stored listing pages",
            "Tag, category and author listing pages stored as posts are hidden through their source's item filter.",
@@ -154,6 +164,11 @@ REPAIRS: Sequence[Repair] = (
     Repair("restart_limited_threads", "v10.62", "Read again the threads a Reddit pause stopped",
            "Discussion threads stopped only because the browser was paused (a 429, the day's budget) are due again.",
            _restart_limited_threads),
+    Repair("reask_track_outs", "v10.67", "Ask again the track outs judged against another track",
+           "Track and blind-check “out” verdicts since 2026-11-23, of every track, are asked again one track a call, "
+           "the answer naming its track (a call of several tracks' questions had posts judged against another "
+           "track). The old verdict stays until the new answer comes.",
+           _reask_track_outs),
 )
 
 

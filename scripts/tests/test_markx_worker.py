@@ -131,7 +131,7 @@ class Stub:
         self.httpd.shutdown()
         self.httpd.server_close()
 
-    def add(self, kind, n, start=1, ids=None, post=None):
+    def add(self, kind, n, start=1, ids=None, post=None, group=None):
         for k in range(n):
             tid = ids[k] if ids else start + k
             self.tasks[str(tid)] = {"id": tid, "kind": kind, "guide": KIND_GUIDE[kind], "priority": 0,
@@ -140,6 +140,8 @@ class Stub:
                                     "last_error": None}
             if post is not None:          # a long post's windows carry their post
                 self.tasks[str(tid)]["post"] = post
+            if group is not None:         # a track question carries its track (0302)
+                self.tasks[str(tid)]["group"] = group
 
     def _expire(self, now):
         for t in self.tasks.values():
@@ -161,6 +163,7 @@ class Stub:
             return {"lease_until": until.isoformat(), "guides": {t["guide"]: self.guides[t["guide"]] for t in pick},
                     "tasks": [dict({"id": t["id"], "kind": t["kind"], "guide": t["guide"], "input": t["input"]},
                                    **({"post": t["post"]} if "post" in t else {}),
+                                   **({"group": t["group"]} if "group" in t else {}),
                                    **({"model": t["model"]} if "model" in t else {})) for t in pick]}
 
     def check(self, answer):
@@ -407,6 +410,12 @@ class TestValid(Base):
             posts = [self.stub.tasks[i].get("post") for i in ids if self.stub.tasks[i].get("post")]
             self.assertEqual(len(posts), len(set(posts)), posts)
         self.assertEqual(len(self.fake_calls()), 4)                    # 4 windows of a post: 4 calls, no more
+
+    def test_split_calls_keeps_one_group_a_call(self):
+        ts = [{"id": 1, "group": "A"}, {"id": 2, "group": "B"}, {"id": 3, "group": "A", "post": "p"},
+              {"id": 4, "group": "A", "post": "p"}, {"id": 5, "group": "B"}]
+        self.assertEqual([[t["id"] for t in c] for c in W.split_calls(ts, 3)], [[1, 3], [2, 5], [4]])
+        self.assertEqual([[t["id"] for t in c] for c in W.split_calls([{"id": 1}, {"id": 2}], 3)], [[1, 2]])
 
     def test_split_calls_keeps_order_and_size(self):
         ts = [{"id": 1, "post": "a"}, {"id": 2, "post": "a"}, {"id": 3}, {"id": 4, "post": "b"}, {"id": 5, "post": "a"}]
@@ -901,6 +910,21 @@ class TestTracks(Base):
         got, dropped = W.salvage("track_things", answer, text, "track-things-v1")
         self.assertEqual(dropped, 1)
         self.assertEqual(list(got["things"][0]["fields"]), ["name"])
+
+    def test_one_track_per_call(self):
+        """0302: a lease of two tracks' questions, interleaved as the server orders them (rank, age), was one call of
+        both tracks' TRACK headers, and Haiku judged posts against the other track. Each call holds one group now."""
+        for k in range(10):
+            self.stub.add("track", 1, start=200 + k, group="track-A" if k % 2 == 0 else "track-B")
+        p = self.run_worker("--kinds", "track", "--parallel", "1", "--batches", "1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.stub.picked, [10])                       # one lease of both tracks (per call 10)
+        self.assertEqual(len(self.stub.by_status("answered")), 10)
+        groups = []
+        for c in self.fake_calls():
+            ids = re.findall(r"^### ITEM id: (\d+)$", c["stdin"], re.M)
+            groups.append(sorted({self.stub.tasks[i]["group"] for i in ids}))
+        self.assertEqual(sorted(groups), [["track-A"], ["track-B"]])  # was [["track-A", "track-B"]]: the bleed
 
     def test_tracks_asked_ten_a_call_subtopics_one(self):
         self.stub.add("track", 25, start=1)

@@ -732,6 +732,31 @@ def _track_v3(a: Dict[str, Any], input: str) -> Optional[str]:
     return _one_line_why(a) or track_verdict_error(named, input) or track_fit_error(a, input)
 
 
+_TRACK_PREFIX = re.compile(r"^\s*track\s*:\s*", re.I)
+
+
+def _name_words(name: Optional[str]) -> List[str]:
+    return re.findall(r"\w+", fold(_TRACK_PREFIX.sub("", name or "")))
+
+
+def track_echo_error(a: Dict[str, Any], input: Optional[str]) -> Optional[str]:
+    """Why a track-v4 answer's `track` is not its own question's (None: it is, or the question names none). 0302: a
+    call of several tracks' questions had posts judged against a neighbour's `TRACK:`; the echo ties the verdict to
+    its own header. Case, spacing and punctuation aside, the name is the header's, word for word."""
+    own = header_part(input, "TRACK: ")
+    if own is None or not _name_words(own):
+        return None
+    if _name_words(a.get("track")) != _name_words(own):
+        return (f"track: {str(a.get('track') or '')[:60]!r} is not this item's track; copy the name on its own "
+                f"TRACK: line ({own.strip()[:60]!r}) and judge the post against that track only")
+    return None
+
+
+def _track_v4(a: Dict[str, Any], input: str) -> Optional[str]:
+    """track-v4, track-check-v3: the answer names its own question's track, then track-v3's checks."""
+    return track_echo_error(a, input) or _track_v3(a, input)
+
+
 def _subtopics(a: Dict[str, Any], input: str) -> Optional[str]:
     """Each key one of the question's groups, named once; names not repeated; a definition one line."""
     from insight_core.markx import track_subtopics
@@ -1149,7 +1174,9 @@ GUIDE_CHECKS = {"websearch-official-v1": _websearch_official,
                 "judge-read-v2": _judge_read,
                 "track-fields-v1": lambda a, input: _track_fields(a, input),
                 "track-v3": _track_v3,
-                "track-check-v2": _track_v3}
+                "track-check-v2": _track_v3,
+                "track-v4": _track_v4,
+                "track-check-v3": _track_v4}
 
 
 def unwrap(kind: str, answer: Any) -> Any:

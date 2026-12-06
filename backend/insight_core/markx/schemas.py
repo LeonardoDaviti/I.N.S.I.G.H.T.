@@ -451,6 +451,14 @@ TRACK_SCHEMA_V3 = {
     "properties": {"subject": {"type": "string", "minLength": 1}, "fits": {"type": "boolean"},
                    "matches": _STR_OR_NULL, "excluded": _STR_OR_NULL, **TRACK_SCHEMA["properties"]},
 }
+# track-v4, track-check-v3 (0302): track-v3's answer that first names the track it judged, copied from its own
+# question's `TRACK:` line. validate._track_v4 refuses another name: asked in a call beside other tracks' questions,
+# the judge answered posts against a neighbour's description, and nothing in an `out` tied it to its own header.
+TRACK_SCHEMA_V4 = {
+    "type": "object",
+    "required": ["track"] + TRACK_SCHEMA_V3["required"],
+    "properties": {"track": {"type": "string", "minLength": 1}, **TRACK_SCHEMA_V3["properties"]},
+}
 # the sub-topics the clustering found, named (subtopics-v2: groups g1..gK), the posts placed into them
 # (subtopic-place-v1: p1..pN into s1..sK or none), and a sub-topic's digest (digest-v1: 2-4 points, each citing the
 # posts [n] it rests on). The checks that read the input are validate's.
@@ -799,7 +807,7 @@ KINDS: Dict[str, Kind] = {k.name: k for k in (
     Kind("stance", "stance-v1", "source", STANCE_SCHEMA),
     Kind("back", "back-v1", "story", BACK_SCHEMA),                   # an old story back in the news
     Kind("cite", "cite-v1", "post", CITE_SCHEMA),                    # ent-v4.2's second question (ent42.py)
-    Kind("track", "track-v3", "post_track", TRACK_SCHEMA_V3),        # does a post belong in a track (tracks.py)
+    Kind("track", "track-v4", "post_track", TRACK_SCHEMA_V4),        # does a post belong in a track (tracks.py)
     Kind("subtopics", "subtopics-v2", "track", SUBTOPIC_NAMES_SCHEMA),
     Kind("digest", "digest-v1", "track", DIGEST_SCHEMA),
     Kind("subtopic_place", "subtopic-place-v1", "track", SUBTOPIC_PLACE_SCHEMA),
@@ -907,7 +915,9 @@ GUIDE_VARIANTS: Dict[str, Tuple[str, Dict[str, Any]]] = {
     "track-v1": ("track", TRACK_SCHEMA),   # the judge before track-v2; its open questions are still answered
     "track-v2": ("track", TRACK_SCHEMA),   # the judge before track-v3; its open questions are still answered
     "track-check-v1": ("track", TRACK_SCHEMA),   # the blind check of a passive `in` (tracks.plan_checks)
-    "track-check-v2": ("track", TRACK_SCHEMA_V3),   # the blind check, its verdict following its stated fit
+    "track-v3": ("track", TRACK_SCHEMA_V3),   # the judge before track-v4; its open questions are still answered
+    "track-check-v2": ("track", TRACK_SCHEMA_V3),   # the blind check, its verdict following its stated fit (before v3)
+    "track-check-v3": ("track", TRACK_SCHEMA_V4),   # the blind check naming the track it judged (0302)
     "digest-v2": ("digest", DIGEST_SCHEMA),   # a track brief's "what changed", citing its rows (track_brief.py)
     "digest-v3": ("digest", DIGEST_SCHEMA),   # the same, its points state facts (no reporting words, no hedges)
     "collide-makers-v1": ("collide", COLLIDE_MAKERS_SCHEMA),   # two maker groups of one bare name

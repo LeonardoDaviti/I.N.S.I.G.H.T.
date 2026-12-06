@@ -10,8 +10,10 @@ The worker contract (scripts/markx-worker is built against it). Every worker req
 GET /api/markx/work?kinds=<k1,k2>&limit=<n>&worker=<name>
     Leases up to n (1-100, default 20) open tasks of those kinds for 30 minutes, by priority then age (an expired
     lease is leased again); it plans nothing (v10.47: the jobs' lane plans, jobs.Jobs.lane). 200 {"lease_until": ISO with offset, "guides":
-    {id: {sha256, body, schema}}, "tasks": [{id, kind, guide, input, post?}]}. A task of a post's kind (POST_KINDS)
-    carries its post, so the worker never asks two tasks of one post in one call. Fresh posts are leased first
+    {id: {sha256, body, schema}}, "tasks": [{id, kind, guide, input, post?, group?}]}. A task of a post's kind
+    (POST_KINDS) carries its post, so the worker never asks two tasks of one post in one call; a task of a grouped
+    kind (GROUP_KINDS: a track question, its track) carries its group, and a call holds one group only (0302).
+    Fresh posts are leased first
     (the fresh lane). An unknown kind: 400.
 POST /api/markx/answers
     {"worker", "executor", "model", "answers": [{task_id, answer, tokens_in?, tokens_out?, ms?, cost_usd?}]}
@@ -181,6 +183,20 @@ def _iso(value: Optional[datetime]) -> Optional[str]:
 # the worker never asks two questions of one post in one call: an answer written for one could pass the other's
 # quote check under the other's task id.
 POST_KINDS = {"entities": "a", "reading": "a", "join": "a", "pair": "b"}
+# kinds whose leased tasks carry a group, by the column it is in, so the worker never asks two groups' tasks in one
+# call (0302): a track question (the judge, the blind check, a scout's test read) carries its track (`b`); asked
+# beside another track's questions, each with its own TRACK header, Haiku judged posts against the other track.
+GROUP_KINDS = {"track": "b"}
+
+
+def _carried(t: Dict[str, Any]) -> Dict[str, str]:
+    """A leased task's "post" (POST_KINDS) and "group" (GROUP_KINDS), when it has them."""
+    out = {}
+    for key, cols in (("post", POST_KINDS), ("group", GROUP_KINDS)):
+        col = cols.get(t["kind"])
+        if col and t.get(col):
+            out[key] = str(t[col])
+    return out
 
 
 @router.get("/work", dependencies=[Depends(_worker_auth)])
@@ -214,7 +230,7 @@ def work(kinds: str = Query(...), limit: int = Query(20, ge=1, le=MAX_LIMIT), wo
             "guides": {gid: {"sha256": g["sha256"], "body": g["body"],
                              "schema": schemas.schema_for(g["kind"], gid) or g["schema"]} for gid, g in guides.items()},
             "tasks": [dict({"id": str(t["id"]), "kind": t["kind"], "guide": t["guide"], "input": t["input"]},
-                           **({"post": str(t[POST_KINDS[t["kind"]]])} if t.get(POST_KINDS.get(t["kind"], "")) else {}),
+                           **_carried(t),
                            **_model(t["kind"]))
                       for t in leased]}
 
