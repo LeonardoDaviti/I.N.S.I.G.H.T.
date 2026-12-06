@@ -65,7 +65,10 @@ class SampleCoversTheRulesTests(unittest.TestCase):
         self.assertEqual(sources.owner, {"s-wx": "s-wx", "s-x1": "s-wx"})
         self.assertEqual(sources.owners, {"source:s-x1": "site:writerx.example", "reddit:writer_x": "site:writerx.example",
                                           "reddit:sample_channel": "source:s-tg1", "reddit:other_channel": "source:s-tg2",
-                                          "reddit:author_y": "source:s-x2", "reddit:fan_z": "source:s-x3"})
+                                          "reddit:author_y": "source:s-x2", "reddit:fan_z": "source:s-x3",
+                                          # 0306: a link to a followed account's tweet is that account's voice
+                                          "x:writer_x": "site:writerx.example", "x:author_y": "source:s-x2",
+                                          "x:fan_z": "source:s-x3"})
 
     def test_a_side_posts_name_never_grows_its_storys_news_row(self):
         # a member's title names a name that surges with two other posts: they are a row of their own (0203)

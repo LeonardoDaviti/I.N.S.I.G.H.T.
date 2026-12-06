@@ -426,8 +426,8 @@ class TelegramForwardTests(unittest.TestCase):
                          {"channel_id": 42, "username": "other_chan", "name": "Other Channel", "post": 7})
 
     def test_pairings_voice_rule_matches_the_followed_channel(self):
-        """A forward of a channel a source follows counts as that source's voice (Mark IX's rule); a stranger's stays
-        the forwarding feed's."""
+        """A forward of a channel a source follows counts as that source's voice (Mark IX's rule); a stranger's is the
+        stranger's channel, never the forwarding feed's (0306)."""
         followed = dict(SourceFacts.of([("src-bridge", "rss", "https://telegram.local/rss/other_chan?limit=50", "Other"),
                                         ("src-forwarder", "rss", "https://telegram.local/rss/chan_one?limit=50", "Chan")],
                                        []).of_account)
@@ -438,7 +438,7 @@ class TelegramForwardTests(unittest.TestCase):
         stranger = telegram_rss.forwarded_from({"url": "https://t.me/stranger/1", "title": "Stranger"})
         self.assertEqual(voice.counted_source("src-forwarder", byline.author_account("telegram", stranger["name"],
                                                                                      stranger["username"]), followed),
-                         "src-forwarder")
+                         "t.me/stranger")
 
 
 # --------------------------------------------------------------------------- 3. names

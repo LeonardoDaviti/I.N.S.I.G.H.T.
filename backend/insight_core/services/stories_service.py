@@ -700,6 +700,7 @@ class StoriesService:
             undated=row.get("precision") in ("none", "seen"),
             month_alone=row.get("precision") == "month",
             roundup=bool(row.get("roundup")),   # Mark X's round-up tag: it joins no story by its links
+            page=row.get("page"), media=tuple(row.get("media") or ()),   # its voice's page; a short copy's files (0306)
         )
         post.owner = sources.owner_voice(post.voice)
         post.other_owners = tuple(sources.owner_voice(voice.source_key(s)) for s in post.other_sources)

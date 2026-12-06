@@ -21,8 +21,8 @@ from insight_core.utils.post_fields import MOVED_KEY
 from insight_core.utils.post_links import PLATFORM_KINDS, PostLink, extract_links, is_article, source_kind
 from insight_core.utils.post_refs import refs_of
 from insight_core.utils.discover_rules import DISCOVER_PLATFORMS, NOT_SELF, SELF_MIN, channel_owners, owner_pairs
-from insight_core.utils.story_rules import (HOME_SITE_SHARE, NOT_PUBLISHERS, SIGNATURE_MIN_POSTS, SIGNATURE_SHARE,
-                                            Edge, Story, source_site, text_chars_sql)
+from insight_core.utils.story_rules import (HOME_SITE_SHARE, NOT_PUBLISHERS, SAME_TEXT_MIN_CHARS, SIGNATURE_MIN_POSTS,
+                                            SIGNATURE_SHARE, Edge, Story, media_ids, source_site, text_chars_sql)
 from insight_core.markx.pairing import ix_date
 from insight_core.markx.units import roundup_sql   # the round-up tag: units owns it
 from insight_core.utils import voice as voice_keys
@@ -165,7 +165,7 @@ class SourceFacts:
     def _own(self, linked: Iterable[Tuple[str, str]]) -> None:
         """Who owns each channel (News counts a voice by owner): `owner` (source -> its owner's first source, for
         an owner of 2+ channels) and `owners` (voice -> its owner's voice, when another); a Reddit poster named
-        as a followed account's handle is that account's owner too."""
+        as a followed account's handle is that account's owner too, and so is a followed X account's author key."""
         if not hasattr(self, "_pairs"):
             self._pairs = owner_pairs(self._channels(), shared_sites=self.shared_sites)
         self.owner = channel_owners(self._channels(), self._pairs, linked)
@@ -175,14 +175,26 @@ class SourceFacts:
         self.owners: Dict[str, str] = {voice(i): voice(o) for i, o in self.owner.items() if voice(i) != voice(o)}
         # a confirmed voice of 2+ channels is one voice everywhere: stories and News count it once
         voice_of = getattr(self, "voice_of", {})
-        for i, v in sorted(voice_of.items()):
-            if self.kind.get(i) not in (*NOT_PUBLISHERS, "reddit"):
-                self.owners[voice(i)] = voice_keys.confirmed_key(v)
+        confirmed = {i: v for i, v in voice_of.items() if self.kind.get(i) not in (*NOT_PUBLISHERS, "reddit")}
+        # 0306: confirming a channel never splits its owner's group. Each channel of an automatic owner group takes
+        # the group's confirmed voice (the one of its first confirmed channel by id); a confirmed channel keeps its own.
+        group_voice: Dict[str, str] = {}
+        for i in sorted(confirmed):
+            group_voice.setdefault(self.owner.get(i, i), confirmed[i])
+
+        def counted_as(i: str) -> Optional[str]:
+            return confirmed.get(i) or group_voice.get(self.owner.get(i, i))
+        for i in sorted(set(confirmed) | {i for i, o in self.owner.items() if o in group_voice}):
+            self.owners[voice(i)] = voice_keys.confirmed_key(counted_as(i))
         for i, kind in sorted(self.kind.items()):
             account = self.account.get(i) or ""
             if kind in ("x", "telegram", "youtube") and "/" in account:
-                self.owners.setdefault(voice_keys.poster_key(account.rsplit("/", 1)[1].lstrip("@").lower()),
-                                       voice_keys.confirmed_key(voice_of[i]) if i in voice_of else voice(self.owner.get(i, i)))
+                v = counted_as(i)
+                owner = voice_keys.confirmed_key(v) if v else voice(self.owner.get(i, i))
+                handle = account.rsplit("/", 1)[1].lstrip("@").lower()
+                self.owners.setdefault(voice_keys.poster_key(handle), owner)
+                if kind == "x":   # a link post of a followed account's tweet (voice.page_voice) is that account's
+                    self.owners.setdefault(voice_keys.author_key(handle), owner)
 
     def owner_voice(self, voice: str) -> Optional[str]:
         """A voice's owner's voice, when another (a Reddit poster by its name in any case)."""
@@ -470,12 +482,15 @@ class StoriesRepository:
                    COALESCE(p.metadata ? 'page_update', false), p.author, p.reposted_by, p.created_at,
                    pp.title, pp.reply_to, pp.quoted, pp.quoted_words, pp.author, pp.words, pp.opening,
                    CASE WHEN p.published_at IS NULL THEN 'none' ELSE p.published_precision END,
-                   p.metadata ->> %(moved)s, {roundup_sql("p.id")}
+                   p.metadata ->> %(moved)s, {roundup_sql("p.id")},
+                   CASE WHEN {text_chars_sql("p.content")} < {SAME_TEXT_MIN_CHARS} THEN p.media_urls END,
+                   CASE WHEN p.source_id = ANY(%(reddit)s::uuid[]) THEN pp.link_target END
             FROM posts p LEFT JOIN post_parts pp ON pp.post_id = p.id
             WHERE {ix_date("p")} IS NOT NULL
               AND (%(ids)s::uuid[] IS NULL OR p.id = ANY(%(ids)s::uuid[]))
             """,
-            {"html": sources.html_sources(), "ids": None if ids is None else list(ids), "moved": MOVED_KEY},
+            {"html": sources.html_sources(), "ids": None if ids is None else list(ids), "moved": MOVED_KEY,
+             "reddit": sources.of_kind("reddit")},
         )
         posts = [
             {"id": str(r[0]), "source_id": str(r[1]), "t": r[2], "title": r[3], "content_hash": r[4],
@@ -483,7 +498,10 @@ class StoriesRepository:
              "reposted_by": r[10] or [], "stored_at": r[11], "links": [], "link_texts": {},
              "shown_title": r[12], "reply_to": r[13], "quoted": r[14], "quoted_words": (r[15] or {}) if r[7] else {},
              "poster": r[16] if r[7] else None, "words": (r[17] or 0) if r[7] else 0, "opening": r[18],
-             "precision": r[19], "moved_to": r[20], "roundup": r[21]}
+             "precision": r[19], "moved_to": r[20], "roundup": r[21], "media": media_ids(r[22]),
+             # the outside page it only carries, whose publisher is its voice (0306)
+             "page": voice_keys.stands_for(sources.kind.get(str(r[1])), r[6],
+                                           r[23])}
             for r in cur
         ]
         by_id = {p["id"]: p for p in posts}

@@ -72,8 +72,10 @@ class Policies(unittest.TestCase):
             self.assertEqual(voice.independent(a.source_id, a.kind, b.source_id, b.kind),
                              old.is_voice(a.kind) and old.is_voice(b.kind) and a.source_id != b.source_id)
             followed = {"x.com/acme": "a", "t.me/chan": "c"}
-            for account in (None, "x.com/acme", "x.com/stranger", "t.me/chan"):
+            for account in (None, "x.com/acme", "t.me/chan"):
                 self.assertEqual(voice.counted_source("z", account, followed), old.counted_source("z", account, followed))
+            # 0306: a stranger's repost is the stranger's voice, never the feed's (it was "z")
+            self.assertEqual(voice.counted_source("z", "x.com/stranger", followed), "x.com/stranger")
 
     def test_the_policies_differ_where_the_engines_do(self):
         """The differences are the engines' (0189 lists them): a publication's two sources, a Reddit poster, copies of

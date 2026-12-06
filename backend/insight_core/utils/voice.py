@@ -2,14 +2,19 @@
 
 A voice is an independent source of a post (GLOSSARY.md). Two engines count them by rules that still differ, so each
 rule is a policy and every caller says which one it counts by:
-  - `Policy.MARKX`: a post's voice is its source, or, for a repost of an account another source of yours follows,
-    that source (`counted_source`). Posts of one voice are one; nothing else merges them.
+  - `Policy.MARKX`: a post's voice is its source, or, for a repost or forward, its author: the source following that
+    account, else the account itself (`counted_source`). Posts of one voice are one; nothing else merges them.
   - `Policy.STORIES_IX`: its publication for a website, its poster on Reddit, else its source; a confirmed voice's
     channels are one voice. Copies of one text are one voice. A tweet another of your sources wrote counts as its
     author's source, whoever holds it; a source that only reposted it is no voice (owner 2026-11-29, 0286: "covered
     by 2" for Sholto Douglas's tweet that Elon Musk reposted; Mark X counted it once, as it always has).
   - `Policy.NEWS_IX`: STORIES_IX with every owner's channels one voice, not only the confirmed ones.
 A saved post is no voice under any policy. Entry points: `voice_of`, `count`, `others_of`, `groups`.
+
+Under every policy a post that only carries someone else's words is that someone's voice, never its carrier's (0306):
+a repost of an account none of your sources follows is that account's (`author_key`), and a link submission (a Hacker
+News item, a Reddit link post) or a citation of a page another source owns is the page's publisher's (`stands_for`,
+`page_voice`). A post's own voice is `own`.
 
 The keys are this module's: no caller builds or reads one by hand. Mark IX's are stored (story_posts.voice,
 news_posts.voice, the News owners, Discover's addresses), so their forms never change; the constructors and readers
@@ -33,7 +38,7 @@ NOT_VOICE = frozenset({"saved"})      # a post the owner saved is no independent
 
 # ---- the keys (private forms; Mark IX's are stored, never change them) ---------------------------------------
 
-_SITE, _POSTER, _SOURCE, _CONFIRMED = "site:", "reddit:", "source:", "voice:"
+_SITE, _POSTER, _SOURCE, _CONFIRMED, _AUTHOR = "site:", "reddit:", "source:", "voice:", "x:"
 _CHANNEL_VOICE, _CHANNEL = "v:", "s:"        # source_stats' per-channel keys (in memory only)
 
 
@@ -61,6 +66,58 @@ def site_key(publication: str) -> str:
 def poster_key(name: str) -> str:
     """A Reddit poster's voice, by name as given (SourceFacts lowercases the names it keys owners by)."""
     return _POSTER + name
+
+
+def author_key(handle: str) -> str:
+    """An X account's voice when no source of yours follows it (0306): a repost of its tweet, or a link to one, is
+    its voice, never the reposter's. Lower case, no "@"."""
+    return _AUTHOR + handle.lstrip("@").lower()
+
+
+def is_author(k: Optional[str]) -> bool:
+    return bool(k) and k.startswith(_AUTHOR)
+
+
+def page_voice(url: Optional[str]) -> Optional[str]:
+    """The voice of an outside page a post stands for (0306): a tweet's author's (`author_key`), else its
+    publication's (`site_key`). None when the address names no publisher: a page on Reddit, Hacker News, Telegram,
+    YouTube or Bluesky (a platform's pages are its accounts'), or no address."""
+    from insight_core.utils.addresses import PLATFORM_SITES, host_of, is_tweet, publication_of, site_of, tweet_author
+    host = host_of(url)
+    if not host:
+        return None
+    if is_tweet(url):
+        return author_key(tweet_author(url) or "")
+    if any(site_of(host) in sites for sites in PLATFORM_SITES.values()):
+        return None
+    return site_key(publication_of(host))
+
+
+def stands_for(kind: Optional[str], url: Optional[str], shared: Optional[str] = None) -> Optional[str]:
+    """The outside page a post only carries (0306), whose publisher is its voice: a citation's page (an address with
+    CITATION_FRAGMENT: the holder stored a page another source owns), a Hacker News item's page, a Reddit link post's
+    shared page (`shared`: post_parts.link_target). None for a post of its own words (a self post, an Ask HN)."""
+    from insight_core.utils.post_fields import CITATION_FRAGMENT
+    if url and CITATION_FRAGMENT in url:
+        return url.split("#", 1)[0]
+    if kind == "hn":
+        return url
+    if kind == "reddit":
+        return shared
+    return None
+
+
+def own(kind: Optional[str], source_id: str, site: str = "", author: Optional[str] = None, *,
+        reposted: bool = False, author_source: Optional[str] = None, page: Optional[str] = None) -> str:
+    """A StoryPost's own voice (stored as story_posts.voice and news_posts.voice): the publisher of the page it stands
+    for (`stands_for`, `page_voice`); for a tweet of an account no source follows that its source reposted, that
+    account (`author_key`; a followed author's is `others_of`'s); else `key`."""
+    by_page = page_voice(page) if page else None
+    if by_page:
+        return by_page
+    if kind == "x" and reposted and author and not author_source:
+        return author_key(author)
+    return key(kind, source_id, site, author)
 
 
 def confirmed_key(voice_id: str) -> str:
@@ -169,9 +226,12 @@ def counted_source(source_id: str, author_account: Optional[str], of_account: Ma
     """The source a post counts as under MARKX (Mark IX's rule, StoryPost.author_source): a post its feed
     carries but another account wrote (an X repost; a Telegram forward naming its channel) counts as that account's
     source when one of the sources follows that account (`of_account`: account -> the first source by id following
-    it, `followed_accounts`); a stranger's post stays the feed's own voice. A quote or a reply is the feed's own post:
-    its quoted or replied-to account never adds a voice."""
-    return (of_account.get(author_account) if author_account else None) or source_id
+    it, `followed_accounts`), else as that account itself (0306: a stranger's post is the stranger's voice, never the
+    feed's, so two feeds reposting one stranger are one voice). A quote or a reply is the feed's own post: its quoted
+    or replied-to account never adds a voice."""
+    if not author_account:
+        return source_id
+    return of_account.get(author_account) or author_account
 
 
 def feed_voice(source_id: str, account: str, of_account: Mapping[str, str]) -> str:
@@ -203,15 +263,18 @@ def followed_accounts(cur: Any) -> Dict[str, str]:
 
 def voice_of(post: Any, policy: Policy) -> str:
     """The key `post` counts as. MARKX reads .source_id, .counts_as (a Said, tasks.Post); the Mark IX policies read a
-    StoryPost (.kind, .source_id, .own_site, .author, .owner)."""
+    StoryPost (.kind, .source_id, .own_site, .author, .reposted, .page, .owner)."""
     if policy is Policy.MARKX:
         return getattr(post, "counts_as", None) or post.source_id
     if getattr(post, "author_source", None):   # another source's tweet: its author's voice (`others_of`'s first)
         return others_of(post, policy)[0]
-    own = key(post.kind, post.source_id, post.own_site, post.author)
+    plain = key(post.kind, post.source_id, post.own_site, post.author)
+    mine = own(post.kind, post.source_id, post.own_site, post.author, reposted=getattr(post, "reposted", False),
+               page=getattr(post, "page", None))   # a stranger's repost, a link post: whose words it carries (0306)
     if policy is Policy.NEWS_IX:
-        return post.owner or own
-    return post.owner if is_confirmed(post.owner) and post.kind != "reddit" else own
+        return post.owner or mine
+    # a Reddit poster's own post is never a confirmed voice's; the page a link post shares may be
+    return post.owner if is_confirmed(post.owner) and (post.kind != "reddit" or mine != plain) else mine
 
 
 def others_of(post: Any, policy: Policy) -> List[str]:
@@ -257,6 +320,7 @@ def groups(items: Iterable[Tuple[Any, Optional[str], str]]) -> List[List[Any]]:
 
 
 __all__ = ["Policy", "Said", "NOT_VOICE", "voice_of", "count", "others_of", "groups", "is_voice", "independent",
-           "counted_source", "feed_voice", "followed_accounts", "key", "source_key", "site_key", "poster_key", "confirmed_key",
+           "counted_source", "feed_voice", "followed_accounts", "key", "own", "stands_for", "page_voice", "author_key",
+           "is_author", "source_key", "site_key", "poster_key", "confirmed_key",
            "is_confirmed", "poster", "is_poster", "source_of", "is_site", "site_of_key", "owner_of", "channel_key",
            "channel_of", "story_channel_key", "key_sql", "source_key_sql", "site_key_sql", "POSTER_LIKE", "count_sql"]

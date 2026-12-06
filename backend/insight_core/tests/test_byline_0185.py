@@ -139,13 +139,13 @@ class SeededWorld(unittest.TestCase):
             self.assertEqual(loaded[pid].who, B.who(b), pid)
 
     def test_voice_counts_are_unchanged(self):
-        """Display only: a repost or forward counts as its author's voice only when a source follows that author
-        (Pairing's rule); a stranger's stays the feed's voice, though its byline names the stranger."""
+        """A repost or forward counts as its author's voice: the source following that author, else the author's
+        account (0306: a stranger's post is never the feed's voice). A quote is the feed's own post."""
         loaded = tasks.load_posts(self.cur, self.expected())
         voices = {pid: p.voice for pid, p in loaded.items()}
         self.assertEqual(voices, {
-            self.own: self.s_feed, self.rt_followed: self.s_acme, self.rt_stranger: self.s_feed,
-            self.quote: self.s_feed, self.fwd_followed: self.s_other, self.fwd_stranger: self.s_chan})
+            self.own: self.s_feed, self.rt_followed: self.s_acme, self.rt_stranger: f"x.com/stranger{self.sfx}",
+            self.quote: self.s_feed, self.fwd_followed: self.s_other, self.fwd_stranger: f"t.me/stranger{self.sfx}"})
         # the same as Voice's rule asked directly over the stored fields, never the byline's words
         followed = voice.followed_accounts(self.cur)
         for pid, p in loaded.items():
@@ -153,7 +153,7 @@ class SeededWorld(unittest.TestCase):
                                        f"stranger{self.sfx}" if pid == self.fwd_stranger else None)
             direct = voice.counted_source(p.source_id, account, followed) if account else p.source_id
             self.assertEqual(voices[pid], direct, pid)
-        self.assertEqual(len(set(voices.values())), 4, "4 voices over 6 posts: 2 strangers' posts stay their feeds'")
+        self.assertEqual(len(set(voices.values())), 5, "5 voices over 6 posts: each stranger is a voice of its own")
 
 
 if __name__ == "__main__":
