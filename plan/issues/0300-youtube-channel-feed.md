@@ -50,12 +50,25 @@ playlist) is not behind the bot check. It lists the newest 15 videos with exact 
      left out, as before. The next fetch tries again while the feed lists it.
    - **A video stored without its details** is asked again on each fetch while the feed still lists it, and is
      completed in place: one row, `details_missing` gone. While refused, it is not written again.
-4. **Health tells the truth.**
-   - **Refused by YouTube, new videos stored:** the fetch's posts are saved, and the fetch fails with why
-     (`FetchedPosts.failure`). Example: "YouTube refuses this server the videos' details (the bot check): 2 videos
-     kept from the channel feed without transcript or chapters (2 the bot check)". The source shows as failing in
-     Needs attention, with that line.
-   - **Refused, nothing new to store:** `EmptyFetch` with the same line.
+4. **Health tells the truth without failing the source** (changed after review, 2026-12-07).
+   - **A fetch whose feed was read is a success for scheduling,** even when YouTube refuses every details call. It
+     has no failure count, no backoff and no dormancy.
+     - A failure would back every channel off (up to 168 h after 10 failures) while the bot check lasts, so INSIGHT
+       would read less exactly when it should read on.
+     - It would also fill Needs attention with one "failing" row per channel.
+   - **Only the feed itself failing is a failing fetch:** unreachable, a 404, or not a feed.
+   - **The refusal is kept on the source.** The fetch returns `{"youtube_details_refused": "the bot check"}` in
+     `recognised`, which is merged into the source's settings on the successful outcome. The first details call
+     answered again sets it to null.
+   - **The channel id goes the same way:** `recognised` also carries the resolved channel id, so an `@handle` source
+     keeps it.
+   - **On the source's health row:** `YouTubeKind.reading_notice` shows "YouTube refuses this server the videos'
+     details (the bot check): new videos are kept from the channel feeds without transcripts or chapters".
+   - **In Needs attention, one line for the platform.** A new health-row field, `platform_notice` (a kind's
+     `platform_notice(source)`), feeds a rule in `services/attention.py`. It makes one `act` item per kind and notice,
+     detailed "N of M youtube_channel sources", instead of one failing item per channel. The rule is generic: no kind
+     or platform is named in it.
+   - **In the run's report:** the same line is the fetch's warning.
    - **Other details failures and left-out videos:** a warning, as before.
    - **A source with no new video** is `empty`, a success.
 5. **Dates for the archive.** The archive keeps reading through yt-dlp, as before. When yt-dlp gives a video's
@@ -82,7 +95,11 @@ since the outage began (2026-12-05) that is still in its channel's last 15.
 network. The tests cover:
 
 - the feed parse;
-- the outage replayed: both new videos kept, details asked once, the failure line;
+- the outage replayed: both new videos kept, details asked once, no failure, the refusal in `recognised`;
+- the outage through the runner: posts saved; the outcome healthy, `consecutive_failures` 0 and no retry time; the
+  channel id and the refusal merged into the settings; the notice on the row;
+- Needs attention: one platform line for 4 refused channels of 5, no source item;
+- a feed that fails: the only failing fetch;
 - details that work: the feed's exact time kept;
 - a video stored without details: completed later;
 - a video not live yet: left out;
@@ -99,9 +116,9 @@ network. The tests cover:
 
 - **The 168 h cadence floor** (`YOUTUBE_PROFILE.cadence_floor`) exists because a fetch was 15 yt-dlp runs. A fetch is
   now one feed read plus details for new videos only. Lowering the floor is the owner's call; it is unchanged here.
-- **Warnings are not kept on the source** (`source_fetch_state` has no column for them). Only failures show in
-  health.
-- **A refused fetch's channel id is not kept in the settings**: `recognised` is merged only on a successful outcome.
-  The process cache covers it until a restart.
+- **Warnings are not kept on the source** (`source_fetch_state` has no column for them). Only the details refusal
+  is kept, in the settings, as above.
+- **The frontend** doesn't show `platform_notice` on its own. The row's `reading_notice` already carries the same
+  words, and Needs attention lists the platform line.
 - **The archive and `inspect_channel`** still need yt-dlp details (the oldest video's date). They fail while the bot
   check lasts.

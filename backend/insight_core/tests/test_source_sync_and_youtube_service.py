@@ -11,8 +11,16 @@ import psycopg
 
 import main
 from insight_core.db.repo_posts import PostsRepository
-from insight_core.ingestion.kinds.base import EmptyFetch
+from insight_core.ingestion.kinds import KindRegistry
 from insight_core.ingestion.kinds.youtube import YouTubeKind
+from insight_core.ingestion.runner import IngestionRunner
+from insight_core.ingestion.schedule import Availability
+from insight_core.ingestion.types import FetchRequest, OutcomeStatus, SourceSelector, Trigger
+from insight_core.services.attention import build as build_attention
+from insight_core.services.operations_service import _kind_reading_notice
+from insight_core.tests._ingestion_fakes import (FakeRunLock, FixedClock, InMemoryFetchStateStore,
+                                                 InMemoryPostSaver, InMemorySourceCatalog,
+                                                 RecordingInspectionRefresher, RecordingProgressSink, SpyFetchGates)
 from insight_core.services import registry as services_registry
 from insight_core.tests._asgi import call
 from insight_core.services.source_config_sync_service import IMPORTED_KEY, SourceConfigSyncService
@@ -510,8 +518,10 @@ class YouTubeChannelFeedTests(unittest.TestCase):
         self.assertEqual(first["metadata"]["kind"], "youtube_video")
         self.assertEqual(first["metadata"]["details_missing"], "the bot check")
         self.assertIn("https://i2.ytimg.com/vi/vid00000001/hqdefault.jpg", first["media_urls"])
-        self.assertIn("the bot check", result.failure, "saved, and the fetch fails with why: health says so")
-        self.assertIn("2 videos kept from the channel feed", result.failure)
+        self.assertIsNone(result.failure, "the feed was read and its videos kept: the fetch worked")
+        self.assertIn("YouTube refuses this server the videos' details (the bot check): 2 videos kept", result.warning)
+        self.assertEqual(result.recognised, {"youtube_details_refused": "the bot check"},
+                         "kept on the source, where its notices say it")
 
     def test_details_add_the_transcript_and_keep_the_feeds_exact_time(self):
         stored, asked = self._stored(STORED_WITH_DETAILS)
@@ -540,9 +550,11 @@ class YouTubeChannelFeedTests(unittest.TestCase):
                 **STORED_WITH_DETAILS}
         stored, _ = self._stored(kept)
         self.service._get_video_details = self._bot_check
-        with self.assertRaises(EmptyFetch) as refused:
-            self.service.fetch_live_posts(CHANNEL_FEED, 15, stored=stored)
-        self.assertIn("the bot check", str(refused.exception), "nothing new to save: the fetch fails with why")
+        refused = self.service.fetch_live_posts(CHANNEL_FEED, 15, stored=stored)
+        self.assertEqual(list(refused), [], "nothing new to write while refused")
+        self.assertIsNone(refused.failure, "an empty fetch, not a failing one")
+        self.assertIn("the bot check", refused.warning)
+        self.assertEqual(refused.recognised, {"youtube_details_refused": "the bot check"})
 
         self.service._get_video_details = self._details_ok
         self.details.clear()
@@ -550,6 +562,14 @@ class YouTubeChannelFeedTests(unittest.TestCase):
         self.assertEqual(self.details, ["vid00000001", "vid00000002"], "asked again while the feed lists them")
         self.assertEqual([p["external_id"] for p in result], ["vid00000001", "vid00000002"])
         self.assertTrue(all("details_missing" not in p["metadata"] for p in result))
+        self.assertEqual(result.recognised, {"youtube_details_refused": None}, "answered again: the notice clears")
+
+    def test_a_feed_that_fails_is_the_only_failing_fetch(self):
+        self.pages.clear()
+        with self.assertRaises(ValueError) as failed:
+            self.service.fetch_live_posts(CHANNEL_FEED, 15)
+        self.assertIn("404", str(failed.exception))
+        self.assertEqual(self.details, [])
 
     def test_a_video_no_one_can_watch_yet_is_left_out_as_before(self):
         def details(video_id):
@@ -589,8 +609,9 @@ class YouTubeChannelFeedTests(unittest.TestCase):
         known._get_video_details = self._details_ok
         kept = known.fetch_live_posts("@example", 15, channel_id=CHANNEL)
 
-        self.assertEqual(first.recognised, {"youtube_channel_id": CHANNEL}, "kept in the source's settings")
-        self.assertIsNone(kept.recognised, "the settings say it already")
+        self.assertEqual(first.recognised, {"youtube_channel_id": CHANNEL, "youtube_details_refused": None},
+                         "kept in the source's settings")
+        self.assertEqual(kept.recognised, {"youtube_details_refused": None}, "the settings say the id already")
         self.assertEqual(self.read, ["https://www.youtube.com/@example", CHANNEL_FEED, CHANNEL_FEED, CHANNEL_FEED],
                          "the page is read once; a known id reads only the feed")
         self.assertEqual((len(first), len(again), len(kept)), (3, 3, 3))
@@ -652,6 +673,84 @@ class YouTubeKindFeedTests(unittest.IsolatedAsyncioTestCase):
                                  "settings": {"youtube_channel_id": CHANNEL}}, 15)
         await kind.fetch_latest({"handle_or_url": "@other", "platform": "youtube", "settings": None}, 15)
         self.assertEqual(calls, [("@example", 15, CHANNEL, lookup), ("@other", 15, None, lookup)])
+
+
+class _KeptSettings(RecordingInspectionRefresher):
+    """The inspection port with `recognised`: what a fetch learned, merged into the source's settings."""
+
+    def __init__(self, catalog):
+        super().__init__()
+        self.catalog = catalog
+        self.merged = []
+
+    async def recognised(self, source, settings):
+        self.merged.append((source["id"], dict(settings)))
+        for row in self.catalog.sources:
+            if row["id"] == source["id"]:
+                row["settings"] = {**(row.get("settings") or {}), **settings}
+
+
+class YouTubeBotCheckRunTests(unittest.IsolatedAsyncioTestCase):
+    """0300 review: a bot-checked fetch that kept its videos from the feed is a success for scheduling (no failure
+    count, no backoff), and the refusal is told by a notice, once for the platform."""
+
+    def _run_parts(self, sources, service):
+        catalog = InMemorySourceCatalog(sources)
+        state = InMemoryFetchStateStore()
+        saver = InMemoryPostSaver()
+        inspections = _KeptSettings(catalog)
+        runner = IngestionRunner(catalog=catalog, state=state, saver=saver, inspections=inspections,
+                                 registry=KindRegistry([YouTubeKind(service)]), gates=SpyFetchGates(),
+                                 run_lock=FakeRunLock(),
+                                 availability=lambda: Availability(ytdlp_enabled=True, telegram_credentials=False),
+                                 clock=FixedClock(datetime(2026, 12, 7, 12, tzinfo=timezone.utc)), rand=lambda: 1.0)
+        return runner, state, saver, inspections
+
+    async def test_a_bot_checked_fetch_stores_its_videos_and_stays_healthy(self):
+        service = YouTubeService("postgresql:///unused")
+        service._fetch_text = lambda url, timeout=None, max_bytes=None: {
+            CHANNEL_FEED: FEED, "https://www.youtube.com/@example": (
+                '<link rel="canonical" href="https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa">')}[url]
+
+        def bot_check(video_id):
+            raise ValueError(BOT_CHECK_ERROR)
+        service._get_video_details = bot_check
+        source = {"id": "yt-1", "platform": "youtube", "handle_or_url": "@example", "enabled": True,
+                  "post_count": 0, "settings": {"display_name": "@example", "fetch_delay_seconds": 0}}
+        runner, state, saver, inspections = self._run_parts([source], service)
+
+        report = await runner.run(FetchRequest(SourceSelector.all(), Trigger.SCHEDULER, force=True),
+                                  progress=RecordingProgressSink())
+
+        self.assertEqual(report.status, "success")
+        self.assertEqual(saver.calls and len(saver.calls[0]), 3, "every video kept from the feed")
+        row = state.rows["yt-1"]
+        self.assertEqual((row.last_outcome, row.consecutive_failures, row.next_retry_at),
+                         (OutcomeStatus.HEALTHY.value, 0, None), "no failure count, no backoff")
+        self.assertIn("the bot check", state.outcomes[0].warning)
+        self.assertEqual(inspections.merged, [("yt-1", {"youtube_channel_id": CHANNEL,
+                                                        "youtube_details_refused": "the bot check"})],
+                         "the resolved id and the refusal are kept on a successful fetch")
+
+        kind = YouTubeKind(service)
+        refused = {**source, "settings": {"youtube_details_refused": "the bot check"}}
+        notice = _kind_reading_notice(kind, refused)
+        self.assertIn("YouTube refuses this server the videos' details (the bot check)", notice)
+        self.assertEqual(_kind_reading_notice(kind, refused, "platform_notice"), notice)
+        self.assertIsNone(_kind_reading_notice(kind, {**source, "settings": {"youtube_details_refused": None}}))
+
+    def test_needs_attention_says_it_once_for_the_platform(self):
+        notice = ("YouTube refuses this server the videos' details (the bot check): new videos are kept from the "
+                  "channel feeds without transcripts or chapters")
+        rows = [{"source_id": f"yt-{i}", "display_name": f"channel {i}", "kind": "youtube_channel", "enabled": True,
+                 "last_outcome": "healthy", "status": "ok", "platform_notice": notice if i < 4 else None}
+                for i in range(5)]
+
+        answer = build_attention(rows, now=datetime(2026, 12, 7, 12, tzinfo=timezone.utc))
+
+        self.assertEqual([(i["kind"], i["level"], i["title"], i["detail"]) for i in answer["items"]],
+                         [("platform", "act", notice, "4 of 5 youtube_channel sources")],
+                         "one line, no source failing")
 
 
 @requires_test_db

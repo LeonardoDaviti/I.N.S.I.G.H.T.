@@ -14,6 +14,8 @@ Rules (none tuned on one site; each is a signal 0280 G names):
 - a source silent far past its own rhythm (health's `silent`): watch;
 - a whole kind of source quiet or failing at once (every source of a kind with PLATFORM_MIN or more failing, or no
   post from any for PLATFORM_QUIET_GAPS of its busiest source's gap, at least a day): act (a bridge is down);
+- what a platform does to its sources while they keep working (health's `platform_notice`, 0300: YouTube refusing
+  the videos' details): act, once per kind and notice, with how many sources it reaches;
 - a page watch whose listing lands at another page (health's `lands_at`): act;
 - a host answering "blocked" or "rate limited" (401/403/429/451) to any source within the week: act, per host;
 - Mark X: new failed tasks per kind (and its guide) within the week: act; an open queue larger than a day's
@@ -145,6 +147,14 @@ def _platform_items(rows: List[Mapping[str, Any]], now: datetime) -> List[Dict[s
             by_kind[str(row["kind"])].append(row)
     items = []
     for kind, members in sorted(by_kind.items()):
+        noticed: Dict[str, int] = defaultdict(int)
+        for row in members:
+            if row.get("platform_notice"):
+                noticed[str(row["platform_notice"])] += 1
+        for number, (notice, count) in enumerate(sorted(noticed.items())):
+            items.append({"key": f"platform-notice:{kind}" + (f":{number}" if number else ""), "kind": "platform",
+                          "level": "act", "title": notice,
+                          "detail": f"{count} of {len(members)} {kind} sources"})
         if len(members) < PLATFORM_MIN:
             continue
         tried = [r for r in members if r.get("last_outcome")]

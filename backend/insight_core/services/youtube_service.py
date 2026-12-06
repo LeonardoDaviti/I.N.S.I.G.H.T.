@@ -20,8 +20,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from insight_core.db import database as db
-from insight_core.ingestion.kinds.base import EmptyFetch, FetchedPosts, skip_reasons
-from insight_core.ingestion.kinds.youtube import CHANNEL_ID_KEY, YOUTUBE_HOSTS
+from insight_core.ingestion.kinds.base import FetchedPosts, skip_reasons
+from insight_core.ingestion.kinds.youtube import CHANNEL_ID_KEY, DETAILS_REFUSED_KEY, YOUTUBE_HOSTS
 
 from insight_core.logs.core.logger_config import get_component_logger
 
@@ -356,8 +356,11 @@ class YouTubeService:
           and returned in `recognised` to be kept.
         - stored: PostsRepository.stored_metadata (blocking). A video stored with its details is not read again; one
           stored without them (DETAILS_MISSING_KEY) has its details asked again. None: every video is new.
-        - YouTube refusing details (BLOCKED) stops asking for the rest of the fetch; the fetch's posts are saved and
-          the fetch fails with why (`failure`), so the source's health says so.
+        - YouTube refusing details (BLOCKED) stops asking for the rest of the fetch. The fetch still worked (the
+          feed was read, its videos kept): a success for scheduling, never a failure or a backoff. Why is said in
+          the run's `warning` and kept in the source's settings (DETAILS_REFUSED_KEY, through `recognised`; cleared
+          by the next details answered), where the kind's notices show it on the source and once for the platform.
+        - Only the feed itself failing (unreachable, 404, not a feed) raises: the fetch fails.
         """
         feed, learned = self.feed_url(source_handle, channel_id)
         videos = parse_feed(self._fetch_text(feed, max_bytes=FEED_MAX_BYTES))[:max(1, int(limit))]
@@ -366,6 +369,7 @@ class YouTubeService:
         missing: Counter = Counter()   # videos without their details after this fetch, by why
         left_out: Counter = Counter()  # videos not stored: no reader can watch them
         blocked: Optional[str] = None
+        answered = False               # a details call worked: YouTube gives this server details again
         for video in videos:
             mark = known.get(video_url(video["video_id"]))
             if mark is not None and mark.get("kind") == "youtube_video" and DETAILS_MISSING_KEY not in mark:
@@ -377,6 +381,7 @@ class YouTubeService:
                     post = self._post_from_details(video["video_id"], self._get_video_details(video["video_id"]),
                                                    source_handle, listed=video)
                     posts.append(post)
+                    answered = True
                     continue
                 except Exception as exc:  # noqa: BLE001 - the reason is counted and the video kept
                     reason = skip_reason(exc)
@@ -392,19 +397,20 @@ class YouTubeService:
         posts.sort(key=lambda item: item.get("date") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
 
         result = FetchedPosts(posts)
+        learned_settings: Dict[str, Any] = {}
         if learned and learned != channel_id:
-            result.recognised = {CHANNEL_ID_KEY: learned}
+            learned_settings[CHANNEL_ID_KEY] = learned
         if blocked:
-            line = (f"YouTube refuses this server the videos' details ({blocked}): {sum(missing.values())} "
-                    f"video{'' if sum(missing.values()) == 1 else 's'} kept from the channel feed without "
-                    f"transcript or chapters ({skip_reasons(missing)})")
-            if not posts:
-                raise EmptyFetch(line)
-            result.failure = line
-        elif missing or left_out:
-            result.warning = "; ".join(filter(None, (
-                missing and f"{sum(missing.values())} videos kept without their details: {skip_reasons(missing)}",
-                left_out and f"{sum(left_out.values())} videos left out: {skip_reasons(left_out)}")))
+            learned_settings[DETAILS_REFUSED_KEY] = blocked
+        elif answered:
+            learned_settings[DETAILS_REFUSED_KEY] = None   # cleared (merged only when the settings say otherwise)
+        result.recognised = learned_settings or None
+        result.warning = "; ".join(filter(None, (
+            blocked and (f"YouTube refuses this server the videos' details ({blocked}): {sum(missing.values())} "
+                         f"video{'' if sum(missing.values()) == 1 else 's'} kept from the channel feed without "
+                         f"transcript or chapters"),
+            missing and f"{sum(missing.values())} videos kept without their details: {skip_reasons(missing)}",
+            left_out and f"{sum(left_out.values())} videos left out: {skip_reasons(left_out)}"))) or None
         return result
 
     def feed_url(self, source_handle: str, channel_id: Optional[str] = None) -> Tuple[str, Optional[str]]:

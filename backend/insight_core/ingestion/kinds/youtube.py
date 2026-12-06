@@ -29,6 +29,18 @@ from insight_core.ingestion.kinds.base import (
 YOUTUBE_HOSTS = frozenset({"www.youtube.com", "youtube.com", "m.youtube.com"})
 # settings key: the channel id resolved once from a handle or a channel address; its feed is read by it
 CHANNEL_ID_KEY = "youtube_channel_id"
+# settings key: why YouTube refused this server the last details asked ("the bot check"); null once answered again
+DETAILS_REFUSED_KEY = "youtube_details_refused"
+
+
+def details_refused_notice(source: Source) -> Optional[str]:
+    """The notice for a channel whose videos' details YouTube refuses this server, or None. The same words for every
+    such channel, so Needs attention says it once for the platform."""
+    reason = (source.get("settings") or {}).get(DETAILS_REFUSED_KEY)
+    if not isinstance(reason, str) or not reason:
+        return None
+    return (f"YouTube refuses this server the videos' details ({reason}): new videos are kept from the channel feeds "
+            "without transcripts or chapters")
 
 YOUTUBE_PROFILE = PolitenessProfile(
     concurrency_pool="ytdlp",
@@ -61,6 +73,14 @@ class YouTubeKind(BaseKind):
         return await asyncio.to_thread(functools.partial(
             self.youtube.fetch_live_posts, str(source["handle_or_url"]), limit,
             channel_id=channel_id if isinstance(channel_id, str) else None, stored=self.stored))
+
+    def reading_notice(self, source: Source) -> Optional[str]:
+        """The health row's note: its new videos read without their details (operations_service)."""
+        return details_refused_notice(source)
+
+    def platform_notice(self, source: Source) -> Optional[str]:
+        """What the platform does to every source of this kind: Needs attention lists it once, not per source."""
+        return details_refused_notice(source)
 
     async def test_read(self, source: Source) -> Optional[ReadCheck]:
         """The channel's feed read (its id resolved first when its address has none): a wrong handle is a 404."""
