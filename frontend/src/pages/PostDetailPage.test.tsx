@@ -327,6 +327,18 @@ describe('PostDetailPage images', () => {
     }
   });
 
+  it('a post whose text is its title still shows its images (an X post with 4 pictures, 0308)', async () => {
+    const pics = ['https://pics.example.com/a.png', 'https://pics.example.com/b.png', 'https://pics.example.com/c.png'];
+    const text = 'Did you forget to tell someone about the rebrand';
+    const content_html = `<p>${text}</p>\n${pics.map((url) => `<img src="${url}" />`).join('\n')}`;
+    render(baseApi(rssPost({ platform: 'x', title: text, content: text, content_html, images: pics.map((url) => ({ url })) } as Partial<Post>)));
+    await screen.findByRole('heading', { level: 1, name: text });
+    const shown = Array.from(document.querySelectorAll('[data-post-image] img'))
+      .map((img) => new URL(img.getAttribute('src')!, 'http://insight.test').searchParams.get('url'));
+    expect(shown).toEqual(pics);
+    expect(screen.getAllByText(text)).toHaveLength(1);   // the text once, as the title
+  });
+
   it('drops an image whose link is dead', async () => {
     render(baseApi(rssPost({ images: [IMAGES[0]] } as Partial<Post>)));
     await screen.findByRole('heading', { level: 1 });
@@ -577,6 +589,40 @@ describe('PostDetailPage feed context and keys', () => {
     expect(opens[0]).toEqual([POST_ID, expect.objectContaining({ title: '2026 in LLMs (so far)' })]);
     // Moving on within a second is not a reading session (no fake 1-second sessions).
     expect(api.recordPostReadingSession).not.toHaveBeenCalled();
+  });
+
+  it('opened from News (a news ctx), j and k walk News rows in News order, not the feed; u goes back to News (0308)', async () => {
+    const user = userEvent.setup();
+    // News's order is not the feed's: the older post is the row above, the newer one the row below.
+    const getNews = vi.fn().mockResolvedValue({ ...feedPage([
+      feedItem({ id: NEXT_ID, title: 'The older post' }),
+      feedItem({ id: POST_ID, title: '2026 in LLMs (so far)' }),
+      feedItem({ id: PREV_ID, title: 'The newer post' }),
+    ]), mark: 'x', order: 'ranked' });
+    const api = contextApi({ getNews });
+    renderAt(api, `/posts/${POST_ID}?ctx=${encodeURIComponent('all:news:main-ranked-all')}`);
+    await screen.findByRole('heading', { level: 1, name: '2026 in LLMs (so far)' });
+    await waitFor(() => expect(getNews).toHaveBeenCalledWith(expect.objectContaining({ scope: 'all', mark: 'main', order: 'ranked', unread: false })));
+    const top = screen.getByRole('navigation', { name: 'Post navigation' });
+    await waitFor(() => expect(within(top).getByRole('button', { name: 'Next' })).toBeEnabled());
+
+    await user.keyboard('j');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The newer post' })).toBeInTheDocument();
+    await user.keyboard('k');
+    await screen.findByRole('heading', { level: 1, name: '2026 in LLMs (so far)' });
+    await waitFor(() => expect(within(top).getByRole('button', { name: 'Previous' })).toBeEnabled());
+    await user.keyboard('k');
+    expect(await screen.findByRole('heading', { level: 1, name: 'The older post' })).toBeInTheDocument();
+    expect(api.getFeed).not.toHaveBeenCalled();
+  });
+
+  it('opened from News directly (a reload, no in-app history), u goes back to News (0308)', async () => {
+    const user = userEvent.setup();
+    const api = contextApi({ getNews: vi.fn().mockResolvedValue(feedPage([feedItem({ id: POST_ID })])) });
+    renderAt(api, `/posts/${POST_ID}?ctx=${encodeURIComponent('all:news:main-default-unread')}`);
+    await screen.findByRole('heading', { level: 1 });
+    await user.keyboard('u');
+    await waitFor(() => expect(screen.getByTestId('feed')).toHaveTextContent('/?view=news&news=unread'));
   });
 
   it('u goes back to the feed of the context; m toggles read; ? opens the shortcut help', async () => {

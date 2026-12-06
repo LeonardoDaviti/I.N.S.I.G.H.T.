@@ -3,7 +3,7 @@ import { useInfiniteQuery, useQuery, type InfiniteData } from '@tanstack/react-q
 
 import { useApi } from '../services/ApiContext';
 import { useRunningFetchJob } from './useOperations';
-import type { FeedFilter, FeedGroup, FeedGroupsPage, FeedItem, FeedPage, FeedView, UnreadCounts } from '../services/api';
+import type { FeedFilter, FeedGroup, FeedGroupsPage, FeedItem, FeedPage, FeedView, NewsMark, NewsOrder, UnreadCounts } from '../services/api';
 import type { ContextEntry } from '../lib/feedContext';
 
 export const FEED_PAGE_SIZE = 30;
@@ -27,6 +27,12 @@ export interface FeedFixture {
 export function feedKey(scope: string, filter: FeedFilter, view: FeedView, fixtureName?: string, allSources = false) {
   const key = fixtureName ? [...FEED_ROOT_KEY, scope, filter, view, 'fixture', fixtureName] : [...FEED_ROOT_KEY, scope, filter, view];
   return allSources ? [...key, 'all-sources'] : key;
+}
+
+/** A News list (NewsList), under the feed's root key: read, Later and Keep patch News like any cached feed. The
+ *  post page finds the rows here to walk them with j/k (0308). */
+export function newsKey(scope: string, mark: NewsMark, order: NewsOrder | undefined, unread: boolean) {
+  return [...FEED_ROOT_KEY, 'news', scope, mark, order ?? 'default', unread ? 'unread' : 'all'];
 }
 
 function fixturePage(fixture: FeedFixture, view: FeedView, cursor: string | null): AnyFeedPage {

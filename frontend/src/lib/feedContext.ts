@@ -2,14 +2,65 @@
  * The feed context a post page carries in `?ctx=` (`<scope>:<filter>:<cursor>`), so prev/next keep following
  * the feed order after a reload. `scope` is the API form; `cursor` is the keyset cursor of the feed page that
  * holds the post (empty for the first), in the backend's encoding (urlsafe base64 of "<iso>|<uuid>", no padding).
+ * A post opened from News (0308) carries `<scope>:news:<view>`: the walk is News's rows in News's order, and
+ * `<view>` names which News list (`<mark>-<order>-<all|unread>`), so a reload asks for the same one.
  */
+import type { NewsMark, NewsOrder } from '../services/api';
 
 export type FeedFilter = 'all' | 'unread' | 'later' | 'starred' | 'updated' | 'history';
 
 export interface FeedContext {
   scope: string;
-  filter: FeedFilter;
+  /** A feed's filter, or `news`: the post was opened from a News row. */
+  filter: FeedFilter | 'news';
+  /** A feed's page cursor; for `news`, the News view (see newsContext). */
   cursor: string | null;
+}
+
+/** Which News list a row was opened from: Mark X's or the older one, its order (undefined: the API's), Unread. */
+export interface NewsView {
+  mark: NewsMark;
+  order?: NewsOrder;
+  unread: boolean;
+  /** "In sections" was on: the rows in Haiku's sections. */
+  sectioned?: boolean;
+}
+
+const NEWS_VIEW_RE = /^(main|ix)-(default|personal|ranked|coverage)-(all|unread)(-sections)?$/;
+
+/** The `?ctx=` of a post opened from a News row: News's rows of the scope, in that view's order. */
+export function newsContext(scope: string, view: NewsView): FeedContext {
+  const sections = view.sectioned ? '-sections' : '';
+  return { scope, filter: 'news', cursor: `${view.mark}-${view.order ?? 'default'}-${view.unread ? 'unread' : 'all'}${sections}` };
+}
+
+/** The News view a `news` context names; null for a feed context. */
+export function newsViewOf(ctx: FeedContext | null): NewsView | null {
+  if (ctx?.filter !== 'news') return null;
+  const m = NEWS_VIEW_RE.exec(ctx.cursor ?? '');
+  if (!m) return null;
+  const view: NewsView = { mark: m[1] as NewsMark, order: m[2] === 'default' ? undefined : (m[2] as NewsOrder), unread: m[3] === 'unread' };
+  return m[4] ? { ...view, sectioned: true } : view;
+}
+
+/**
+ * Prev/next among News rows (`ids` in the order shown). A post that is no row of the list has none (it was not
+ * opened from it); after the last loaded row, `loadNext` names the next page's cursor.
+ */
+export function newsNeighborsAt(
+  ids: readonly string[],
+  currentId: string,
+  view: string | null,
+  nextCursor: string | null,
+): Omit<ContextNeighbors, 'found'> {
+  const at = ids.indexOf(currentId);
+  const entry = (id: string | undefined): ContextEntry | null => (id ? { id, pageCursor: view } : null);
+  if (at < 0) return { prev: null, next: null, loadNext: null };
+  return {
+    prev: entry(ids[at - 1]),
+    next: entry(ids[at + 1]),
+    loadNext: at === ids.length - 1 ? nextCursor : null,
+  };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -73,6 +124,7 @@ export function decodeFeedContext(raw: string | null | undefined): FeedContext |
   const cursor = parts[parts.length - 1];
   const filter = parts[parts.length - 2];
   const scope = parts.slice(0, -2).join(':');
+  if (filter === 'news') return isValidScope(scope) && NEWS_VIEW_RE.test(cursor) ? { scope, filter, cursor } : null;
   if (!isFeedFilter(filter) || !isValidScope(scope)) return null;
   if (cursor && !decodeFeedCursor(cursor)) return null;
   return { scope, filter, cursor: cursor || null };
@@ -133,6 +185,19 @@ export function scopePath(scope: string): string {
   if (scope === 'all') return '/';
   const [kind, id] = scope.split(':');
   return `/read/${kind}/${id}`;
+}
+
+/** The address of a story's News row (0308; NewsList scrolls to it, news.rowOfStory): a story page's "News" link opens News at its row. */
+export function newsRowHref(storyId: string): string {
+  return `/?view=news#story-${encodeURIComponent(storyId)}`;
+}
+
+/** The list a context's post was opened from: the feed with its filter, or News (its Unread view kept). */
+export function contextFeedPath(ctx: FeedContext | null): string {
+  if (!ctx) return '/';
+  const base = scopePath(ctx.scope);
+  if (ctx.filter === 'news') return `${base}?view=news${newsViewOf(ctx)?.unread ? '&news=unread' : ''}`;
+  return `${base}${ctx.filter === 'unread' ? '' : `?filter=${ctx.filter}`}`;
 }
 
 export function folderReadPath(folderId: string): string {

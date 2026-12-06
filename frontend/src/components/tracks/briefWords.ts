@@ -57,6 +57,17 @@ export function kindWord(kind: string): string {
 
 export const fieldWord = kindWord;
 
+/** A choice of a field (an enum value) as words: "3d_print" → "3d print", "home_build" → "home build" (0308: the
+ *  track tables showed the raw values). The value itself stays the API's, in params. */
+export function valueWord(value: string): string {
+  return value.replace(/_/g, ' ');
+}
+
+/** A cell as the reader reads it: an enum's value in words, anything else as the API shows it. */
+export function cellWords(field: Pick<ThingFieldDef, 'type'>, shown: string): string {
+  return field.type === 'enum' ? valueWord(shown) : shown;
+}
+
 /** A thing's name: its first field (the schema's name field), else its first filled one. */
 export function thingName(thing: Thing, fields: ThingFieldDef[]): string {
   const first = fields[0] && thing.fields[fields[0].name];
@@ -68,7 +79,7 @@ export function thingName(thing: Thing, fields: ThingFieldDef[]): string {
 /** The facts after the name: up to `max` filled non-link fields, as shown ("PETG · 4 hours"). */
 export function thingFacts(thing: Thing, fields: ThingFieldDef[], max = 3): string[] {
   return fields.slice(1).filter((f) => f.type !== 'link' && thing.fields[f.name]).slice(0, max)
-    .map((f) => thing.fields[f.name].shown);
+    .map((f) => cellWords(f, thing.fields[f.name].shown));
 }
 
 /** The thing's link fields (an external link a post gave), in schema order. */
@@ -168,7 +179,7 @@ export function filterChips(fields: ThingFieldDef[], things: Thing[]): FilterChi
     } else if (f.type === 'enum') {
       const held = new Set(vals.filter((v): v is string => typeof v === 'string'));
       const order = f.values?.length ? f.values.filter((v) => held.has(v)) : [...held].sort();
-      for (const v of order) out.push({ field: f.name, label: v, params: { [f.name]: v }, value: v });
+      for (const v of order) out.push({ field: f.name, label: valueWord(v), params: { [f.name]: v }, value: v });
     } else if (f.type === 'link') {
       if (vals.some((v) => typeof v === 'string')) out.push({ field: f.name, label: `has ${fieldWord(f.name).toLowerCase()}`, params: { [f.name]: 'any' } });
     }

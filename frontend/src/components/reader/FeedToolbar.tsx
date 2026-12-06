@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 
 import type { FeedFilter, ReaderView } from '../../services/api';
+import { BAR_HIDDEN, BAR_MOTION, useBarOnScroll } from '../../hooks/useBarOnScroll';
 import { useFlowPreference, type ReadingFlow } from '../../hooks/useShortcutPreference';
 import { FOCUS_RING, PRESS_FEEDBACK } from '../states';
 import Switch from '../ui/Switch';
@@ -131,11 +132,14 @@ export function ReaderToolbar({ title, titleHref, subtitle, onOpenNav, onOpenHel
   children: ReactNode;
 }) {
   const heading = 'truncate text-xl font-semibold leading-tight tracking-[-0.02em] text-fg';
+  // 0308: on a phone the title row hides while scrolling down and returns on a scroll up (one bar over the feed)
+  const hidden = useBarOnScroll();
   // below sm only the title row sticks: the frame's boxes give way (`contents`) so the rows scroll with the feed
   return (
     <div className="reader-material reader-edge sticky top-topbar z-30 max-sm:contents">
       <div className="w-full max-w-5xl px-4 pb-2 pt-4 max-sm:contents sm:px-6 lg:px-8">
-        <div className="flex min-w-0 items-center gap-2 max-sm:reader-material max-sm:reader-edge max-sm:sticky max-sm:top-topbar max-sm:z-30 max-sm:px-4 max-sm:pb-1 max-sm:pt-3">
+        <div data-bar-hidden={hidden || undefined}
+          className={`flex min-w-0 items-center gap-2 max-sm:reader-material max-sm:reader-edge max-sm:sticky max-sm:top-topbar max-sm:z-30 max-sm:px-4 max-sm:pb-1 max-sm:pt-3 ${BAR_MOTION} ${hidden ? BAR_HIDDEN : ''}`}>
           <h1 className="flex min-w-0 flex-1 items-baseline gap-2" title={title}>
             <button
               type="button"

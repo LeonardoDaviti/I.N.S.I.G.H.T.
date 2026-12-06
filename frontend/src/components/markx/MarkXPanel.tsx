@@ -36,7 +36,7 @@ export default function MarkXPanel({ postId, url }: { postId: string; url?: stri
         {url ? (
           <p className="text-fg-3">
             <TextLink to={`/research?seed=${encodeURIComponent(url)}`} muted>Research this</TextLink>
-            {' '}· its maker, channels, papers and who discusses it (issue 0162)
+            {' '}· its maker, channels, papers and who discusses it
           </p>
         ) : null}
         {query.isPending ? <p className="text-fg-3">Loading…</p> : null}
@@ -90,12 +90,13 @@ export default function MarkXPanel({ postId, url }: { postId: string; url?: stri
                 <ul className="mt-1 space-y-1.5">
                   {data.stories.map((s) => (
                     <li key={s.id} className="[overflow-wrap:anywhere]">
+                      {/* 0308: the story opens its page (its posts, perspectives and sheet) */}
                       {s.headline ? (
                         <>
-                          <span className="text-fg">{s.headline}</span>
+                          <TextLink to={`/markx/stories/${encodeURIComponent(s.id)}`} className="text-fg">{s.headline}</TextLink>
                           <span className="text-fg-3"> · {plural(s.posts, 'post')}</span>
                         </>
-                      ) : <span className="text-fg">A story of {plural(s.posts, 'post')}</span>}
+                      ) : <TextLink to={`/markx/stories/${encodeURIComponent(s.id)}`} className="text-fg">A story of {plural(s.posts, 'post')}</TextLink>}
                       <span className="block">{whyWords(s)}{s.words ? <span className="text-fg-3"> — {s.words}</span> : null}</span>
                     </li>
                   ))}

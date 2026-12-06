@@ -205,15 +205,39 @@ describe('News (issue 0051)', () => {
     expect(screen.queryByRole('button', { name: 'Older News view' })).not.toBeInTheDocument();   // it is the older News
   });
 
-  it('opening a story reads it as the feed does, on its own (no feed context)', async () => {
+  it('opening a story reads it as the feed does, with News as its context (j/k walk the rows, 0308)', async () => {
     const user = userEvent.setup();
     const setPostsRead = vi.fn().mockResolvedValue({ success: true, updated: 1, ids: [ID(1)] });
     render(base({ getNews: vi.fn().mockResolvedValue(feedPage([story(ID(1), 'Meta Connect 2026 recap', {}, ['A', 'B'])])),
       setPostsRead }), '/?view=news');
     const link = await screen.findByRole('link', { name: 'Meta Connect 2026 recap' });
-    expect(link).toHaveAttribute('href', `/posts/${ID(1)}`);
+    expect(link).toHaveAttribute('href', `/posts/${ID(1)}?ctx=${encodeURIComponent('all:news:main-default-all')}`);
     await user.click(link);
     await waitFor(() => expect(setPostsRead).toHaveBeenCalledWith([ID(1)], true, { keepLater: true }));
+  });
+
+  it('a story page\'s "Back to News" (#story-<id>) opens News scrolled to that story\'s row (0308)', async () => {
+    const seen: string[] = [];
+    // jsdom has no scrollIntoView: a stand-in that records which row was scrolled to
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true, value(this: HTMLElement) { seen.push(this.id); },
+    });
+    const rows = [story(ID(1), 'First row', {}, ['A', 'B']), story(ID(2), 'Second row', { markx: { story: 'mx-7' } }, ['A', 'B'])];
+    render(base({ getNews: vi.fn().mockResolvedValue({ ...feedPage(rows), mark: 'x', order: 'ranked' }) }), '/?view=news#story-mx-7');
+    await screen.findByRole('link', { name: 'Second row' });
+    await waitFor(() => expect(seen).toContain(`feed-item-${ID(2)}`));
+    delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it('a track\'s Unread News in another order opens its rows with that view in the context (0308)', async () => {
+    const user = userEvent.setup();
+    const getNews = vi.fn().mockResolvedValue({ ...feedPage([story(ID(1), 'Meta Connect 2026 recap', {}, ['A', 'B'])]), mark: 'x', order: 'ranked' });
+    render(base({ getNews }), `/read/folder/${FOLDER}?view=news&news=unread`);
+    await user.click(await screen.findByRole('button', { name: 'By coverage' }));
+    await waitFor(() => expect(getNews).toHaveBeenLastCalledWith(expect.objectContaining({ order: 'coverage', unread: true })));
+    const link = await screen.findByRole('link', { name: 'Meta Connect 2026 recap' });
+    await waitFor(() => expect(link).toHaveAttribute('href',
+      `/posts/${ID(1)}?ctx=${encodeURIComponent(`folder:${FOLDER}:news:main-coverage-unread`)}`));
   });
 });
 

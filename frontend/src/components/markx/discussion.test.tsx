@@ -1,4 +1,4 @@
-// The post page's Discussion (0280), its header link, and News rows' "discussion: N points". Synthetic data only.
+// The post page's Discussion (0280), its header link, and News rows' "discussion: N takeaways" (not "points": those read as votes, 0308). Synthetic data only.
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -28,7 +28,7 @@ describe('Discussion (0280)', () => {
     const getMarkxDiscussion = vi.fn().mockResolvedValue(ANSWERED);
     const wantMarkxDiscussion = vi.fn();
     renderWithProviders(<MarkXDiscussion postId="p1" />, { api: makeFakeApi({ getMarkxDiscussion, wantMarkxDiscussion }) });
-    expect(await screen.findByText('1 point · 279 comments on Hacker News')).toBeInTheDocument();
+    expect(await screen.findByText('1 takeaway · 279 comments on Hacker News')).toBeInTheDocument();
     await userEvent.click(screen.getByText('Discussion'));
     expect(screen.getByText(ANSWERED.stance!)).toBeInTheDocument();
     expect(screen.getByText('“macOS does this by default”')).toBeInTheDocument();
@@ -75,7 +75,7 @@ describe('Discussion (0280)', () => {
 
   it('a News row says how many points its posts\' threads add', () => {
     const item = { id: 'lead', story: { posts: [{ id: 'hn1' }, { id: 'lead' }] } } as unknown as FeedItem;
-    expect(discussionWords(item, { hn1: { points: 3, total: 279, name: 'Hacker News' } })).toBe('discussion: 3 points');
+    expect(discussionWords(item, { hn1: { points: 3, total: 279, name: 'Hacker News' } })).toBe('discussion: 3 takeaways');
     expect(discussionWords(item, {})).toBeNull();
     expect(discussionWords(item, undefined)).toBeNull();
   });

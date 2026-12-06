@@ -1,8 +1,11 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 
-import type { Api, FeedPage } from '../services/api';
-import { FEED_PAGE_SIZE, feedKey, type FeedData } from './useFeed';
-import { neighborsAt, type ContextEntry, type FeedContext, type SortedEntry } from '../lib/feedContext';
+import type { Api, FeedPage, NewsPage } from '../services/api';
+import { FEED_PAGE_SIZE, feedKey, newsKey, type FeedData } from './useFeed';
+import {
+  neighborsAt, newsNeighborsAt, newsViewOf, type ContextEntry, type FeedContext, type FeedFilter, type SortedEntry,
+} from '../lib/feedContext';
+import { newsRowOrder } from '../lib/news';
 
 export interface PostNeighbors {
   prev: ContextEntry | null;
@@ -36,7 +39,65 @@ function pageEntries(page: FeedPage | undefined, pageCursor: string | null): Sor
  */
 export function usePostNeighbors(
   api: Api,
-  ctx: FeedContext | null,
+  context: FeedContext | null,
+  current: { id: string; sortAt: string | null } | null,
+): PostNeighbors {
+  const news = useNewsNeighbors(api, context, current?.id ?? null);
+  const feed = useFeedNeighbors(api, context?.filter === 'news' ? null : (context as FeedContext & { filter: FeedFilter } | null), current);
+  return context?.filter === 'news' ? news : feed;
+}
+
+/** News's loaded rows, in the order the list shows them, when they hold the post. */
+function newsRows(data: InfiniteData<NewsPage> | undefined, postId: string, sectioned: boolean): { ids: string[]; nextCursor: string | null } | null {
+  if (!data?.pages.length) return null;
+  const items = data.pages.flatMap((page) => page.items);
+  if (!items.some((item) => item.id === postId)) return null;
+  const ids = newsRowOrder(items, data.pages[0]?.sections, sectioned).map((item) => item.id);
+  return { ids, nextCursor: data.pages[data.pages.length - 1]?.next_cursor ?? null };
+}
+
+/**
+ * Opened from News (0308): the rows of the News list it came from, in its order. The list's cached rows when they
+ * hold the post; else (a reload) that list's first page is asked; after the last loaded row, its next page.
+ */
+function useNewsNeighbors(api: Api, ctx: FeedContext | null, postId: string | null): PostNeighbors {
+  const queryClient = useQueryClient();
+  const view = newsViewOf(ctx);
+  const key = view && ctx ? newsKey(ctx.scope, view.mark, view.order, view.unread) : null;
+  const sectioned = Boolean(view?.sectioned);
+  const cached = key && postId ? newsRows(queryClient.getQueryData<InfiniteData<NewsPage>>(key), postId, sectioned) : null;
+  const ask = (cursor: string | null) => ({ signal }: { signal: AbortSignal }) =>
+    api.getNews({ scope: ctx!.scope, cursor, signal, mark: view!.mark, order: view!.order, unread: view!.unread });
+
+  const page = useQuery({
+    queryKey: ['post-context', ...(key ?? []), null],
+    queryFn: ask(null),
+    enabled: Boolean(key && postId) && !cached,
+    staleTime: 5 * 60_000,
+  });
+  const fetched = page.data && postId ? newsRows({ pages: [page.data], pageParams: [null] }, postId, sectioned) : null;
+  const source = cached ?? fetched;
+  const around = source && postId ? newsNeighborsAt(source.ids, postId, ctx?.cursor ?? null, source.nextCursor) : null;
+  const loadNext = around?.loadNext ?? null;
+
+  const nextPage = useQuery({
+    queryKey: ['post-context', ...(key ?? []), loadNext],
+    queryFn: ask(loadNext),
+    enabled: Boolean(key && loadNext),
+    staleTime: 5 * 60_000,
+  });
+
+  if (!key || !postId) return NONE;
+  if (!around) return { ...NONE, loading: !cached && page.isPending };
+  const first = nextPage.data ? newsRowOrder(nextPage.data.items, null, false).find((item) => item.id !== postId) : undefined;
+  const next = around.next ?? (first ? { id: first.id, pageCursor: ctx?.cursor ?? null } : null);
+  return { prev: around.prev, next, loading: !next && Boolean(loadNext) && nextPage.isPending };
+}
+
+/** Opened from a feed: its order, by the feed's keyset. */
+function useFeedNeighbors(
+  api: Api,
+  ctx: (FeedContext & { filter: FeedFilter }) | null,
   current: { id: string; sortAt: string | null } | null,
 ): PostNeighbors {
   const queryClient = useQueryClient();

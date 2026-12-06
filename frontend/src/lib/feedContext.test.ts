@@ -6,7 +6,12 @@ import {
   decodeFeedCursor,
   encodeFeedContext,
   feedCursorFor,
+  contextFeedPath,
   neighborsAt,
+  newsContext,
+  newsNeighborsAt,
+  newsRowHref,
+  newsViewOf,
   postHref,
   scopeFromRoute,
   scopePath,
@@ -103,4 +108,39 @@ test('neighborsAt: at the first and the last loaded post', () => {
   assert.deepEqual(neighborsAt(entries, { id: 'c', sortAt: '2026-10-10T12:00:00Z' }, null), { prev: null, next: { id: 'a', pageCursor: null }, loadNext: null });
   assert.deepEqual(neighborsAt(entries, { id: 'a', sortAt: '2026-10-10T10:00:00Z' }, 'cur2'), { prev: { id: 'c', pageCursor: null }, next: null, loadNext: 'cur2' });
   assert.deepEqual(neighborsAt(entries, { id: 'a', sortAt: '2026-10-10T10:00:00Z' }, null), { prev: { id: 'c', pageCursor: null }, next: null, loadNext: null });
+});
+
+test('a post opened from News carries a news ctx: it round-trips and names the News view (0308)', () => {
+  for (const scope of ['all', FOLDER]) {
+    for (const view of [
+      { mark: 'main', order: undefined, unread: false },
+      { mark: 'main', order: 'coverage', unread: true },
+      { mark: 'ix', order: 'personal', unread: false },
+      { mark: 'main', order: 'ranked', unread: false, sectioned: true },
+    ] as const) {
+      const ctx = newsContext(scope, view);
+      const decoded = decodeFeedContext(encodeFeedContext(ctx));
+      assert.deepEqual(decoded, ctx);
+      assert.deepEqual(newsViewOf(decoded), view);
+    }
+  }
+  assert.equal(decodeFeedContext('all:news:'), null);
+  assert.equal(decodeFeedContext('all:news:main-sideways-all'), null);
+  assert.equal(newsViewOf({ scope: 'all', filter: 'unread', cursor: null }), null);
+  assert.equal(contextFeedPath(newsContext('all', { mark: 'main', unread: false })), '/?view=news');
+  assert.equal(contextFeedPath(newsContext(FOLDER, { mark: 'main', unread: true })), `/read/folder/${FOLDER.slice(7)}?view=news&news=unread`);
+  assert.equal(contextFeedPath({ scope: 'all', filter: 'starred', cursor: null }), '/?filter=starred');
+  assert.equal(contextFeedPath({ scope: 'all', filter: 'unread', cursor: null }), '/');
+  assert.equal(contextFeedPath(null), '/');
+  assert.equal(newsRowHref('s 1'), '/?view=news#story-s%201');
+});
+
+test('newsNeighborsAt: j/k walk News rows in the order shown; a post no row leads has none', () => {
+  const ids = ['r1', 'r2', 'r3'];
+  assert.deepEqual(newsNeighborsAt(ids, 'r2', 'main-default-all', 'next'), {
+    prev: { id: 'r1', pageCursor: 'main-default-all' }, next: { id: 'r3', pageCursor: 'main-default-all' }, loadNext: null,
+  });
+  assert.equal(newsNeighborsAt(ids, 'r1', 'v', null).prev, null);
+  assert.deepEqual(newsNeighborsAt(ids, 'r3', 'v', 'page2'), { prev: { id: 'r2', pageCursor: 'v' }, next: null, loadNext: 'page2' });
+  assert.deepEqual(newsNeighborsAt(ids, 'elsewhere', 'v', 'page2'), { prev: null, next: null, loadNext: null });
 });

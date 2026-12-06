@@ -219,6 +219,28 @@
 }
 
 @layer components {
+  /* ---- Tap areas (0308) ---------------------------------------------------- */
+
+  /* A small text control (Not why, Teach, More/Less, a row's source name, Show) keeps its look but takes a finger:
+     on a touch screen its box grows 10 px above and below (about 40 px for a 20 px line) and 4 px each side, and
+     negative margins give the space back, so nothing moves. Padding, not a pseudo-element: a truncated link clips
+     its own children, never its padding. */
+  @media (pointer: coarse) {
+    .tap-area {
+      padding: 10px 4px;
+      margin: -10px -4px;
+    }
+    /* A bordered chip keeps its border where it is: an invisible box over it takes the tap. */
+    .tap-area-over {
+      position: relative;
+    }
+    .tap-area-over::after {
+      content: '';
+      position: absolute;
+      inset: -10px -4px;
+    }
+  }
+
   /* ---- Materials (apple §12) -------------------------------------------- */
 
   /* A translucent layer content scrolls under: the top bar and sticky sub-toolbars. */

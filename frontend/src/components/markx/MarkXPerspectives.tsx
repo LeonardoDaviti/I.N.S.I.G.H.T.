@@ -9,6 +9,7 @@ import type {
 import { Button, ExternalLink, TextLink } from '../ui';
 import { ErrorState, LoadingState } from '../states';
 import { feedFullTime, postBylineTime } from '../../lib/dates';
+import { byWords } from '../../lib/perspectives';
 import { plural } from '../../lib/format';
 import { errorMessage } from '../../lib/apiError';
 import { bylineText } from '../../lib/byline';
@@ -26,11 +27,6 @@ const FACT_WORDS: Record<MarkxFactAnswer, string> = { right: 'right', not_new: '
 const H3 = 'text-[0.75rem] font-semibold uppercase tracking-[0.04em] text-fg-3';
 const SMALL = 'text-[0.75rem]';
 
-function byWords(by: string | null): string {
-  if (!by) return '';
-  if (by === 'haiku') return 'Haiku';
-  return `code: ${by.replace(/^code:/, '').replace(/-/g, ' ')}`;
-}
 
 function sources(f: MarkxSheetFact): string {
   return f.sources.filter(Boolean).join(', ');

@@ -10,8 +10,16 @@ export function formatCount(value: number | null | undefined): string {
   return numberFormat.format(value);
 }
 
-/** plural(1, 'source') -> "1 source"; plural(12847, 'post') -> "12,847 posts". */
-export function plural(count: number, singular: string, pluralForm: string = `${singular}s`): string {
+/** An English noun's regular plural: entity -> entities, match -> matches, day -> days, post -> posts (0308: the
+ *  reader saw "77,120 entitys"). An irregular one is passed to `plural` as its third argument. */
+export function pluralOf(singular: string): string {
+  if (/[^aeiou]y$/i.test(singular)) return `${singular.slice(0, -1)}ies`;
+  if (/(s|x|z|ch|sh)$/i.test(singular)) return `${singular}es`;
+  return `${singular}s`;
+}
+
+/** plural(1, 'source') -> "1 source"; plural(12847, 'post') -> "12,847 posts"; plural(2, 'entity') -> "2 entities". */
+export function plural(count: number, singular: string, pluralForm: string = pluralOf(singular)): string {
   const word = pluralRules.select(count) === 'one' ? singular : pluralForm;
   return `${formatCount(count)} ${word}`;
 }

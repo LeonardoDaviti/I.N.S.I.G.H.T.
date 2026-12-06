@@ -308,7 +308,7 @@ function FeedItem({
                 to={sourceReadPath(item.source_id)}
                 title={item.source_display_name}
                 // a name up to 12 characters stays whole; a longer one is cut only as far as the phone line needs
-                className={`min-w-0 truncate text-fg-3 decoration-transparent hover:decoration-fg-3 ${source.length > 12 ? '' : 'shrink-0'}`}
+                className={`tap-area min-w-0 truncate text-fg-3 decoration-transparent hover:decoration-fg-3 ${source.length > 12 ? '' : 'shrink-0'}`}
               >
                 {middleTruncate(source, 56)}
               </TextLink>
