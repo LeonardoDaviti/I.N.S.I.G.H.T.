@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A channel's public feed as YouTube served it on 2026-12-07 (0300): the structure, namespaces, the feed-level
+     channel id without its "UC", a short's /shorts/ link and the times kept as recorded; names, ids and texts made
+     neutral. -->
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?channel_id=UCaaaaaaaaaaaaaaaaaaaaaa"/>
+ <id>yt:channel:aaaaaaaaaaaaaaaaaaaaaa</id>
+ <yt:channelId>aaaaaaaaaaaaaaaaaaaaaa</yt:channelId>
+ <title>Example Channel</title>
+ <link rel="alternate" href="https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa"/>
+ <author>
+  <name>Example Channel</name>
+  <uri>https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa</uri>
+ </author>
+ <published>2008-11-25T00:46:52+00:00</published>
+ <entry>
+  <id>yt:video:vid00000001</id>
+  <yt:videoId>vid00000001</yt:videoId>
+  <yt:channelId>UCaaaaaaaaaaaaaaaaaaaaaa</yt:channelId>
+  <title>What really happens in a factory…</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=vid00000001"/>
+  <author>
+   <name>Example Channel</name>
+   <uri>https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa</uri>
+  </author>
+  <published>2026-12-06T17:00:12+00:00</published>
+  <updated>2026-12-06T17:14:34+00:00</updated>
+  <media:group>
+   <media:title>What really happens in a factory…</media:title>
+   <media:content url="https://www.youtube.com/v/vid00000001?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/vid00000001/hqdefault.jpg" width="480" height="360"/>
+   <media:description>We went to a factory to see how it is made.
+
+Buy a &quot;Circuit&quot; series skin: https://example.com/skin &amp; more</media:description>
+   <media:community>
+    <media:starRating count="9105" average="5.00" min="1" max="5"/>
+    <media:statistics views="203346"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:vid00000002</id>
+  <yt:videoId>vid00000002</yt:videoId>
+  <yt:channelId>UCaaaaaaaaaaaaaaaaaaaaaa</yt:channelId>
+  <title>A short one</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/vid00000002"/>
+  <author>
+   <name>Example Channel</name>
+   <uri>https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa</uri>
+  </author>
+  <published>2026-12-05T17:00:06+00:00</published>
+  <updated>2026-12-06T02:11:40+00:00</updated>
+  <media:group>
+   <media:title>A short one</media:title>
+   <media:content url="https://www.youtube.com/v/vid00000002?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i1.ytimg.com/vi/vid00000002/hqdefault.jpg" width="480" height="360"/>
+   <media:description></media:description>
+   <media:community>
+    <media:starRating count="4120" average="5.00" min="1" max="5"/>
+    <media:statistics views="3583265"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:vid00000003</id>
+  <yt:videoId>vid00000003</yt:videoId>
+  <yt:channelId>UCaaaaaaaaaaaaaaaaaaaaaa</yt:channelId>
+  <title>An older video</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=vid00000003"/>
+  <author>
+   <name>Example Channel</name>
+   <uri>https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa</uri>
+  </author>
+  <published>2026-12-03T16:55:01+00:00</published>
+  <updated>2026-12-04T09:02:13+00:00</updated>
+  <media:group>
+   <media:title>An older video</media:title>
+   <media:content url="https://www.youtube.com/v/vid00000003?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i4.ytimg.com/vi/vid00000003/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Already stored with its transcript.</media:description>
+   <media:community>
+    <media:starRating count="12001" average="5.00" min="1" max="5"/>
+    <media:statistics views="901220"/>
+   </media:community>
+  </media:group>
+ </entry>
+</feed>

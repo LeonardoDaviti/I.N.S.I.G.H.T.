@@ -1,5 +1,6 @@
 """
-YouTube channel/video utilities built on top of yt-dlp.
+YouTube channel/video utilities: new videos from the channel's public feed, their details (transcript, chapters,
+language) and the archive through yt-dlp (0300).
 """
 from __future__ import annotations
 
@@ -19,13 +20,18 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from insight_core.db import database as db
-from insight_core.ingestion.kinds.base import checked_fetch
+from insight_core.ingestion.kinds.base import EmptyFetch, FetchedPosts, skip_reasons
+from insight_core.ingestion.kinds.youtube import CHANNEL_ID_KEY, YOUTUBE_HOSTS
 
 from insight_core.logs.core.logger_config import get_component_logger
 
-# Why a video was skipped: the first of these found in yt-dlp's error, else "yt-dlp failed".
+# Why a video's details failed: the first of these found in yt-dlp's error, else "yt-dlp failed".
+BOT_CHECK = "the bot check"
+LIMITED = "limited"
 SKIP_REASONS = (
-    ("confirm you", "the bot check"),         # "Sign in to confirm you're not a bot"
+    ("confirm your age", "age restricted"),   # "Sign in to confirm your age": not the bot check
+    ("confirm you", BOT_CHECK),               # "Sign in to confirm you're not a bot"
+    ("try again later", LIMITED),             # "This content isn't available, try again later"
     ("timed out", "timed out"),
     ("private video", "private"),
     ("members", "members only"),
@@ -33,6 +39,26 @@ SKIP_REASONS = (
     ("premiere", "not live yet"),
     ("unavailable", "unavailable"),
 )
+# YouTube refusing this server, not one video: no more details are asked in the fetch, and the source says so (0300).
+BLOCKED = frozenset({BOT_CHECK, LIMITED})
+# A video no reader can watch (yet): left out, as before the feed (0300). Any other details failure keeps the video.
+UNWATCHABLE = frozenset({"private", "members only", "not live yet", "unavailable"})
+# metadata key of a video stored from its channel's feed without its details: why (a skip reason). Its details are
+# asked again while the feed still lists it.
+DETAILS_MISSING_KEY = "details_missing"
+FEED_URL = "https://www.youtube.com/feeds/videos.xml"
+CHANNEL_ID_RE = re.compile(r"UC[A-Za-z0-9_-]{22}")
+# Where a channel's page states its own id: its canonical address, its identifier meta, its page data.
+CHANNEL_PAGE_ID_RES = (
+    re.compile(r'<link rel="canonical" href="https://www\.youtube\.com/channel/(UC[A-Za-z0-9_-]{22})"'),
+    re.compile(r'<meta itemprop="identifier" content="(UC[A-Za-z0-9_-]{22})"'),
+    re.compile(r'"externalId":"(UC[A-Za-z0-9_-]{22})"'),
+)
+CHANNEL_PAGE_MAX_BYTES = 4_000_000   # a channel page is ~3 MB; its canonical address comes after ~1 MB
+FEED_MAX_BYTES = 2_000_000
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_YT = "{http://www.youtube.com/xml/schemas/2015}"
+_MEDIA = "{http://search.yahoo.com/mrss/}"
 ORIGINAL_SUFFIX = "-orig"   # yt-dlp's name for the untranslated automatic captions ("ru-orig")
 TAG_RE = re.compile(r"<[^>]+>")
 # WebVTT's marks, whatever the track's header says: a cue timing, an inline time or class tag, its header lines.
@@ -43,6 +69,89 @@ def skip_reason(error: BaseException) -> str:
     """A skipped video's reason, short and countable: "the bot check", "timed out", ..."""
     text = str(error).lower()
     return next((reason for needle, reason in SKIP_REASONS if needle in text), "yt-dlp failed")
+
+
+def video_url(video_id: str) -> str:
+    """A video's stored address, whatever form it was listed in (a short's /shorts/ too): yt-dlp's webpage_url."""
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def _text(node: Optional[ET.Element], path: str) -> str:
+    found = node.find(path) if node is not None else None
+    return (found.text or "").strip() if found is not None else ""
+
+
+def _feed_time(value: str) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def parse_feed(payload: str) -> List[Dict[str, Any]]:
+    """A channel's or playlist's public feed (Atom, newest first) as its videos: video_id, title, published (exact,
+    aware), description, thumbnail, channel_id, channel_title, views. An entry without a video id is left out;
+    ValueError for a payload that is no feed."""
+    try:
+        root = ET.fromstring(payload)
+    except ET.ParseError as exc:
+        raise ValueError(f"the channel feed is not XML: {exc}") from exc
+    if root.tag != f"{_ATOM}feed":
+        raise ValueError("the channel feed is not an Atom feed")
+    videos = []
+    for entry in root.findall(f"{_ATOM}entry"):
+        video_id = _text(entry, f"{_YT}videoId")
+        if not video_id:
+            continue
+        group = entry.find(f"{_MEDIA}group")
+        thumbnail = group.find(f"{_MEDIA}thumbnail") if group is not None else None
+        statistics = group.find(f"{_MEDIA}community/{_MEDIA}statistics") if group is not None else None
+        views = statistics.get("views") if statistics is not None else None
+        videos.append({
+            "video_id": video_id,
+            "title": _text(entry, f"{_ATOM}title") or _text(group, f"{_MEDIA}title"),
+            "published": _feed_time(_text(entry, f"{_ATOM}published")),
+            "description": _text(group, f"{_MEDIA}description"),
+            "thumbnail": thumbnail.get("url") if thumbnail is not None else None,
+            "channel_id": _text(entry, f"{_YT}channelId") or None,
+            "channel_title": _text(entry, f"{_ATOM}author/{_ATOM}name") or None,
+            "views": int(views) if views and views.isdigit() else None,
+        })
+    return videos
+
+
+def feed_post(video: Dict[str, Any], source_handle: str, missing: str) -> Dict[str, Any]:
+    """A feed's video as a post without its details (transcript, chapters, language), keyed as a post built from
+    yt-dlp's details is (url, external_id); `missing` says why its details are not there."""
+    url = video_url(video["video_id"])
+    description = video.get("description") or ""
+    content = description or video.get("title") or url
+    thumbnails = [video["thumbnail"]] if video.get("thumbnail") else []
+    return {
+        "platform": "youtube",
+        "source": source_handle,
+        "url": url,
+        "external_id": video["video_id"],
+        "title": video.get("title") or video["video_id"],
+        "content": content,
+        "content_html": f"<p>{html.escape(content, quote=False)}</p>",
+        "date": video.get("published"),
+        **({"date_precision": "exact"} if video.get("published") else {}),
+        "media_urls": [url] + thumbnails,
+        "categories": [video["channel_title"]] if video.get("channel_title") else [],
+        "metadata": {
+            "kind": "youtube_video",
+            "description": description,
+            "channel_id": video.get("channel_id"),
+            "channel_title": video.get("channel_title"),
+            "chapters": [],
+            "thumbnails": thumbnails,
+            "transcript_source": None,
+            "tags": [],
+            DETAILS_MISSING_KEY: missing,
+        },
+    }
 
 
 def base_language(code: Optional[str]) -> str:
@@ -182,6 +291,7 @@ class YouTubeService:
     def __init__(self, db_url: str):
         self.db_url = db_url
         self.logger = get_component_logger("youtube_service")
+        self._channel_ids: Dict[str, str] = {}   # channel address -> its id, resolved once per process (feed_url)
         self.preferred_languages = tuple(
             item.strip()
             for item in os.environ.get("YOUTUBE_PREFERRED_LANGUAGES", ",".join(self.DEFAULT_LANGUAGES)).split(",")
@@ -236,18 +346,107 @@ class YouTubeService:
             },
         }
 
-    def fetch_live_posts(self, source_handle: str, limit: int) -> List[Dict[str, Any]]:
-        """The channel's latest videos; skips are counted by reason (kinds.base.checked_fetch)."""
-        channel_ref = self._normalize_channel_ref(source_handle)
-        entries = self._list_channel_entries(channel_ref["channel_url"], limit=limit)
-        skipped: Counter = Counter()
-        posts = self._hydrate_entries_to_posts(entries, source_handle, skipped=skipped)
-        return checked_fetch(posts, len(entries), skipped, noun="videos")
+    def fetch_live_posts(self, source_handle: str, limit: int, *, channel_id: Optional[str] = None,
+                         stored: Optional[Any] = None) -> FetchedPosts:
+        """The channel's new videos, found in its public feed (0300): the feed is not behind YouTube's bot check and
+        dates each video to the second. yt-dlp only adds a new video's details (transcript, chapters, language);
+        when they fail the video is stored from the feed all the same, unless no reader can watch it (UNWATCHABLE).
+
+        - channel_id: the id the source's settings keep (CHANNEL_ID_KEY); resolved here when its address has none,
+          and returned in `recognised` to be kept.
+        - stored: PostsRepository.stored_metadata (blocking). A video stored with its details is not read again; one
+          stored without them (DETAILS_MISSING_KEY) has its details asked again. None: every video is new.
+        - YouTube refusing details (BLOCKED) stops asking for the rest of the fetch; the fetch's posts are saved and
+          the fetch fails with why (`failure`), so the source's health says so.
+        """
+        feed, learned = self.feed_url(source_handle, channel_id)
+        videos = parse_feed(self._fetch_text(feed, max_bytes=FEED_MAX_BYTES))[:max(1, int(limit))]
+        known = stored([video_url(v["video_id"]) for v in videos], ["kind", DETAILS_MISSING_KEY]) if stored else {}
+        posts: List[Dict[str, Any]] = []
+        missing: Counter = Counter()   # videos without their details after this fetch, by why
+        left_out: Counter = Counter()  # videos not stored: no reader can watch them
+        blocked: Optional[str] = None
+        for video in videos:
+            mark = known.get(video_url(video["video_id"]))
+            if mark is not None and mark.get("kind") == "youtube_video" and DETAILS_MISSING_KEY not in mark:
+                continue   # stored with its details
+            if blocked:
+                reason = blocked
+            else:
+                try:
+                    post = self._post_from_details(video["video_id"], self._get_video_details(video["video_id"]),
+                                                   source_handle, listed=video)
+                    posts.append(post)
+                    continue
+                except Exception as exc:  # noqa: BLE001 - the reason is counted and the video kept
+                    reason = skip_reason(exc)
+                    self.logger.warning("YouTube video %s without its details: %s", video["video_id"], exc)
+                    if reason in BLOCKED:
+                        blocked = reason
+            if reason in UNWATCHABLE:
+                left_out[reason] += 1
+                continue
+            missing[reason] += 1
+            if mark is None or mark.get(DETAILS_MISSING_KEY) != reason:
+                posts.append(feed_post(video, source_handle, reason))   # stored, or its stored why refreshed
+        posts.sort(key=lambda item: item.get("date") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+
+        result = FetchedPosts(posts)
+        if learned and learned != channel_id:
+            result.recognised = {CHANNEL_ID_KEY: learned}
+        if blocked:
+            line = (f"YouTube refuses this server the videos' details ({blocked}): {sum(missing.values())} "
+                    f"video{'' if sum(missing.values()) == 1 else 's'} kept from the channel feed without "
+                    f"transcript or chapters ({skip_reasons(missing)})")
+            if not posts:
+                raise EmptyFetch(line)
+            result.failure = line
+        elif missing or left_out:
+            result.warning = "; ".join(filter(None, (
+                missing and f"{sum(missing.values())} videos kept without their details: {skip_reasons(missing)}",
+                left_out and f"{sum(left_out.values())} videos left out: {skip_reasons(left_out)}")))
+        return result
+
+    def feed_url(self, source_handle: str, channel_id: Optional[str] = None) -> Tuple[str, Optional[str]]:
+        """(the source's public feed, the channel id resolved for it now or None): a feed address as it is, a
+        playlist's feed, else its channel's feed by the id its address states, `channel_id`, the id this process
+        resolved before, or the id resolved now (its channel page, else yt-dlp's listing). ValueError when none."""
+        ref = self._normalize_channel_ref(source_handle)
+        if ref.get("rss_url"):
+            return ref["rss_url"], None
+        if ref.get("playlist_id"):
+            return f"{FEED_URL}?playlist_id={ref['playlist_id']}", None
+        if channel_id and CHANNEL_ID_RE.fullmatch(channel_id):
+            return f"{FEED_URL}?channel_id={channel_id}", None
+        resolved = self._channel_ids.get(ref["channel_url"]) or self._resolve_channel_id(ref["channel_url"])
+        self._channel_ids[ref["channel_url"]] = resolved
+        return f"{FEED_URL}?channel_id={resolved}", resolved
+
+    def _resolve_channel_id(self, channel_url: str) -> str:
+        """The channel's id, stated by its own page; else by yt-dlp's listing of its newest video (that listing is
+        not behind the bot check); ValueError when neither says."""
+        parsed = urllib.parse.urlparse(channel_url)
+        if (parsed.hostname or "").lower() in YOUTUBE_HOSTS:
+            try:
+                page = self._fetch_text(channel_url, max_bytes=CHANNEL_PAGE_MAX_BYTES)
+                found = next((m.group(1) for pattern in CHANNEL_PAGE_ID_RES if (m := pattern.search(page))), None)
+                if found:
+                    return found
+            except Exception as exc:  # noqa: BLE001 - a 404 is said by the listing below too
+                self.logger.info("Channel page of %s did not say its id: %s", channel_url, exc)
+        info = self._run_ytdlp_json(["--dump-single-json", "--flat-playlist", "--skip-download", "--no-warnings",
+                                     "--playlist-end", "1", f"{channel_url.rstrip('/')}/videos"],
+                                    timeout=self.TEST_READ_TIMEOUT_SECONDS)
+        found = next((value for value in (info.get("channel_id"), info.get("uploader_id"), info.get("id"))
+                      if isinstance(value, str) and CHANNEL_ID_RE.fullmatch(value)), None)
+        if not found:
+            raise ValueError(f"no channel id found for {channel_url}")
+        return found
 
     def test_read_channel(self, source_handle: str) -> None:
-        """List the channel's newest video, nothing hydrated (the test read before adding); raises yt-dlp's error."""
-        channel_ref = self._normalize_channel_ref(source_handle)
-        self._list_channel_entries(channel_ref["channel_url"], limit=1, timeout=self.TEST_READ_TIMEOUT_SECONDS)
+        """Read the channel's feed (the test read before adding); raises why it can't (a 404 for a wrong handle)."""
+        feed, _ = self.feed_url(source_handle)
+        parse_feed(self._fetch_text(feed, timeout=self.TEST_READ_TIMEOUT_SECONDS, max_bytes=FEED_MAX_BYTES))
 
     def archive_channel_posts(self, source_handle: str, start: int = 1) -> Dict[str, Any]:
         """Every video from video number `start` to the channel's oldest, newest first."""
@@ -399,6 +598,23 @@ class YouTubeService:
 
         if "youtube.com" in source_handle:
             channel_url = source_handle.rstrip("/")
+            stated = re.match(r"/channel/(UC[A-Za-z0-9_-]{22})(?:/|$)", parsed.path or "")
+            if stated:   # a channel address that states its id: its feed needs no resolving
+                return {
+                    "source_handle": source_handle,
+                    "channel_id": stated.group(1),
+                    "channel_url": f"https://www.youtube.com/channel/{stated.group(1)}",
+                    "rss_url": f"{FEED_URL}?channel_id={stated.group(1)}",
+                }
+            listed = urllib.parse.parse_qs(parsed.query).get("list", [None])[-1]
+            if parsed.path == "/playlist" and listed:
+                return {
+                    "source_handle": source_handle,
+                    "channel_id": None,
+                    "playlist_id": listed,
+                    "channel_url": f"https://www.youtube.com/playlist?list={listed}",
+                    "rss_url": None,
+                }
             return {
                 "source_handle": source_handle,
                 "channel_id": None,
@@ -459,12 +675,23 @@ class YouTubeService:
         details = self._get_video_details(video_id)
         if not details:
             return None
+        return self._post_from_details(video_id, details, source_handle)
 
+    def _post_from_details(self, video_id: str, details: Dict[str, Any], source_handle: str, *,
+                           listed: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The video as a post from yt-dlp's details; `listed` (its feed entry, parse_feed) gives the exact time and
+        what the details lack."""
+        listed = listed or {}
         transcript, transcript_source = self._extract_transcript(details)
         # the stored text's language: the caption track's, else unset (detected later)
         transcript_language = base_language(transcript_source.split(":", 1)[1]) if transcript_source else ""
-        description = details.get("description") or ""
-        published_at = self._parse_upload_date(details.get("upload_date")) or datetime.now(timezone.utc)
+        description = details.get("description") or listed.get("description") or ""
+        # to the second: the feed's time, else yt-dlp's timestamp; else the upload day (00:00, "date")
+        stamp = details.get("timestamp")
+        published_at = (listed.get("published")
+                        or (datetime.fromtimestamp(stamp, timezone.utc) if isinstance(stamp, (int, float)) else None)
+                        or self._parse_upload_date(details.get("upload_date")) or datetime.now(timezone.utc))
+        precision = "exact" if listed.get("published") or isinstance(stamp, (int, float)) else None
         chapters = [
             {
                 "title": chapter.get("title") or f"Chapter {index}",
@@ -473,15 +700,18 @@ class YouTubeService:
             }
             for index, chapter in enumerate(details.get("chapters") or [], start=1)
         ]
-        thumbnails = [item.get("url") for item in details.get("thumbnails") or [] if item.get("url")]
-        video_url = details.get("webpage_url") or f"https://www.youtube.com/watch?v={video_id}"
+        thumbnails = ([item.get("url") for item in details.get("thumbnails") or [] if item.get("url")]
+                      or ([listed["thumbnail"]] if listed.get("thumbnail") else []))
+        # the one key a video is stored by, from yt-dlp or the feed (yt-dlp's webpage_url is this same form)
+        url = video_url(video_id)
+        title = details.get("title") or listed.get("title") or video_id
 
-        content = transcript or description or details.get("title") or video_url
+        content = transcript or description or title or url
         metadata = {
             "kind": "youtube_video",
             "description": description,
-            "channel_id": details.get("channel_id") or details.get("uploader_id"),
-            "channel_title": details.get("channel") or details.get("uploader"),
+            "channel_id": details.get("channel_id") or details.get("uploader_id") or listed.get("channel_id"),
+            "channel_title": details.get("channel") or details.get("uploader") or listed.get("channel_title"),
             "duration_seconds": details.get("duration"),
             "view_count": details.get("view_count"),
             "like_count": details.get("like_count"),
@@ -497,13 +727,14 @@ class YouTubeService:
             **({"language_code": transcript_language} if transcript_language else {}),
             "platform": "youtube",
             "source": source_handle,
-            "url": video_url,
+            "url": url,
             "external_id": video_id,
-            "title": details.get("title") or video_id,
+            "title": title,
             "content": content,
             "content_html": f"<p>{self._escape_html(content)}</p>",
             "date": published_at,
-            "media_urls": [video_url] + thumbnails[:1],
+            **({"date_precision": precision} if precision else {}),
+            "media_urls": [url] + thumbnails[:1],
             "categories": [item for item in [details.get("channel"), details.get("playlist_title")] if item],
             "metadata": metadata,
         }
@@ -651,11 +882,12 @@ class YouTubeService:
                 return transcript
         return None
 
-    def _fetch_text(self, url: str, timeout: Optional[float] = None) -> str:
+    def _fetch_text(self, url: str, timeout: Optional[float] = None, max_bytes: Optional[int] = None) -> str:
         effective_timeout = 60 if timeout is None else max(1.0, min(60.0, timeout))
         request = urllib.request.Request(url, headers={"User-Agent": "INSIGHT YouTube/1.0"})
         with urllib.request.urlopen(request, timeout=effective_timeout) as response:
-            return response.read().decode("utf-8", errors="replace")
+            body = response.read(max_bytes) if max_bytes else response.read()
+            return body.decode("utf-8", errors="replace")
 
     def _parse_subtitle_payload(self, payload: str, ext: Optional[str]) -> str:
         """Plain text from any caption format, told by its content, not its declared ext."""

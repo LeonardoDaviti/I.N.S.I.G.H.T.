@@ -2,6 +2,7 @@ import dataclasses
 import json
 import tempfile
 import unittest
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -9,11 +10,15 @@ from unittest import mock
 import psycopg
 
 import main
+from insight_core.db.repo_posts import PostsRepository
+from insight_core.ingestion.kinds.base import EmptyFetch
+from insight_core.ingestion.kinds.youtube import YouTubeKind
 from insight_core.services import registry as services_registry
 from insight_core.tests._asgi import call
 from insight_core.services.source_config_sync_service import IMPORTED_KEY, SourceConfigSyncService
-from insight_core.services.youtube_service import YouTubeService
-from insight_core.tests._db import db_url, delete_scratch_sources, requires_test_db, scratch_handle
+from insight_core.services.youtube_service import YouTubeService, feed_post, parse_feed
+from insight_core.tests._db import (db_url, delete_scratch_sources, insert_scratch_source, requires_test_db,
+                                    scratch_handle)
 
 
 class FakeSourcesService:
@@ -414,6 +419,285 @@ class YouTubeServiceTests(unittest.TestCase):
         self.assertEqual(args[args.index("--playlist-start") + 1], "106")
         self.assertNotIn("--playlist-end", args)
         self.assertEqual(timeout, self.service.ytdlp_channel_scan_timeout_seconds)
+
+
+FEED = (Path(__file__).parent / "fixtures" / "youtube" / "channel_feed.atom").read_text(encoding="utf-8")
+CHANNEL = "UCaaaaaaaaaaaaaaaaaaaaaa"
+CHANNEL_FEED = f"https://www.youtube.com/feeds/videos.xml?channel_id={CHANNEL}"
+BOT_CHECK_ERROR = ("yt-dlp failed (1): ERROR: [youtube] vid00000001: Sign in to confirm you’re not a bot. "
+                   "Use --cookies-from-browser or --cookies for the authentication.")
+STORED_WITH_DETAILS = {"https://www.youtube.com/watch?v=vid00000003": {"kind": "youtube_video"}}
+
+
+def _details(video_id, **extra):
+    """yt-dlp's details of a video, as much as a post reads."""
+    return {"id": video_id, "title": f"Title {video_id}", "description": f"Description of {video_id}",
+            "channel": "Example Channel", "channel_id": CHANNEL, "duration": 600, "upload_date": "20261206",
+            "webpage_url": f"https://www.youtube.com/watch?v={video_id}", "language": "en",
+            "thumbnails": [{"url": f"https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg"}], **extra}
+
+
+class YouTubeChannelFeedTests(unittest.TestCase):
+    """0300: new videos come from the channel's public feed, which YouTube's bot check doesn't cover; yt-dlp only
+    adds their details, and a video whose details fail is stored all the same."""
+
+    def setUp(self):
+        self.service = YouTubeService("postgresql:///unused")
+        self.read = []      # addresses read over HTTP
+        self.details = []   # videos whose details were asked
+        self.pages = {CHANNEL_FEED: FEED}
+
+        def fetch_text(url, timeout=None, max_bytes=None):
+            self.read.append(url)
+            if url not in self.pages:
+                raise ValueError("HTTP Error 404: Not Found")
+            return self.pages[url]
+
+        self.service._fetch_text = fetch_text
+        self.service._get_video_details = self._details_ok
+        self.service._run_ytdlp_json = lambda args, timeout=None: self.fail(f"yt-dlp listing run: {args}")
+
+    def _details_ok(self, video_id):
+        self.details.append(video_id)
+        return _details(video_id)
+
+    def _bot_check(self, video_id):
+        self.details.append(video_id)
+        raise ValueError(BOT_CHECK_ERROR)
+
+    def _stored(self, found):
+        asked = []
+
+        def stored(urls, keys):
+            asked.append((list(urls), list(keys)))
+            return {url: dict(found[url]) for url in urls if url in found}
+        return stored, asked
+
+    def test_the_feed_reads_as_its_videos_with_their_exact_times(self):
+        videos = parse_feed(FEED)
+        self.assertEqual([v["video_id"] for v in videos], ["vid00000001", "vid00000002", "vid00000003"])
+        first = videos[0]
+        self.assertEqual(first["published"], datetime(2026, 12, 6, 17, 0, 12, tzinfo=timezone.utc))
+        self.assertEqual(first["title"], "What really happens in a factory…")
+        self.assertEqual(first["description"], 'We went to a factory to see how it is made.\n\n'
+                                               'Buy a "Circuit" series skin: https://example.com/skin & more')
+        self.assertEqual((first["channel_id"], first["channel_title"], first["views"]),
+                         (CHANNEL, "Example Channel", 203346))
+        self.assertEqual(first["thumbnail"], "https://i2.ytimg.com/vi/vid00000001/hqdefault.jpg")
+        self.assertEqual(videos[1]["description"], "", "a short with no description")
+        with self.assertRaises(ValueError):
+            parse_feed("<html>a consent page</html>")
+
+    def test_a_bot_check_on_details_keeps_every_new_video_and_the_source_says_so(self):
+        """The 2026-12-05 outage: every details call met the bot check and every video was skipped."""
+        self.service._get_video_details = self._bot_check
+        stored, _ = self._stored(STORED_WITH_DETAILS)
+
+        result = self.service.fetch_live_posts(CHANNEL_FEED, 15, stored=stored)
+
+        self.assertEqual([p["external_id"] for p in result], ["vid00000001", "vid00000002"],
+                         "both new videos kept, the stored one not read again")
+        self.assertEqual(self.details, ["vid00000001"], "no more details asked once YouTube refused one")
+        first, short = result
+        self.assertEqual((first["url"], first["platform"]), ("https://www.youtube.com/watch?v=vid00000001", "youtube"))
+        self.assertEqual(short["url"], "https://www.youtube.com/watch?v=vid00000002",
+                         "a short is stored at its watch address, as yt-dlp's webpage_url")
+        self.assertEqual((first["date"], first["date_precision"]),
+                         (datetime(2026, 12, 6, 17, 0, 12, tzinfo=timezone.utc), "exact"))
+        self.assertEqual(first["title"], "What really happens in a factory…")
+        self.assertTrue(first["content"].startswith("We went to a factory"), "the description is its text")
+        self.assertEqual(short["content"], "A short one", "no description: the title")
+        self.assertEqual(first["metadata"]["kind"], "youtube_video")
+        self.assertEqual(first["metadata"]["details_missing"], "the bot check")
+        self.assertIn("https://i2.ytimg.com/vi/vid00000001/hqdefault.jpg", first["media_urls"])
+        self.assertIn("the bot check", result.failure, "saved, and the fetch fails with why: health says so")
+        self.assertIn("2 videos kept from the channel feed", result.failure)
+
+    def test_details_add_the_transcript_and_keep_the_feeds_exact_time(self):
+        stored, asked = self._stored(STORED_WITH_DETAILS)
+
+        result = self.service.fetch_live_posts(CHANNEL_FEED, 15, stored=stored)
+
+        self.assertEqual(self.details, ["vid00000001", "vid00000002"])
+        self.assertEqual(asked[0][1], ["kind", "details_missing"])
+        self.assertEqual(len(asked[0][0]), 3)
+        self.assertIsNone(result.failure)
+        self.assertIsNone(result.warning)
+        first = result[0]
+        self.assertEqual(first["date"], datetime(2026, 12, 6, 17, 0, 12, tzinfo=timezone.utc),
+                         "the feed's time, not yt-dlp's upload day at 00:00")
+        self.assertEqual(first["date_precision"], "exact")
+        self.assertEqual((first["url"], first["external_id"], first["title"]),
+                         ("https://www.youtube.com/watch?v=vid00000001", "vid00000001", "Title vid00000001"))
+        self.assertNotIn("details_missing", first["metadata"])
+        self.assertEqual(first["metadata"]["duration_seconds"], 600)
+
+    def test_a_video_stored_without_details_gets_them_later_and_is_not_rewritten_while_refused(self):
+        kept = {"https://www.youtube.com/watch?v=vid00000001": {"kind": "youtube_video",
+                                                                "details_missing": "the bot check"},
+                "https://www.youtube.com/watch?v=vid00000002": {"kind": "youtube_video",
+                                                                "details_missing": "the bot check"},
+                **STORED_WITH_DETAILS}
+        stored, _ = self._stored(kept)
+        self.service._get_video_details = self._bot_check
+        with self.assertRaises(EmptyFetch) as refused:
+            self.service.fetch_live_posts(CHANNEL_FEED, 15, stored=stored)
+        self.assertIn("the bot check", str(refused.exception), "nothing new to save: the fetch fails with why")
+
+        self.service._get_video_details = self._details_ok
+        self.details.clear()
+        result = self.service.fetch_live_posts(CHANNEL_FEED, 15, stored=stored)
+        self.assertEqual(self.details, ["vid00000001", "vid00000002"], "asked again while the feed lists them")
+        self.assertEqual([p["external_id"] for p in result], ["vid00000001", "vid00000002"])
+        self.assertTrue(all("details_missing" not in p["metadata"] for p in result))
+
+    def test_a_video_no_one_can_watch_yet_is_left_out_as_before(self):
+        def details(video_id):
+            if video_id == "vid00000001":
+                raise ValueError("yt-dlp failed (1): ERROR: [youtube] vid00000001: Premieres in 3 hours")
+            return _details(video_id)
+        self.service._get_video_details = details
+
+        result = self.service.fetch_live_posts(CHANNEL_FEED, 15)
+
+        self.assertEqual([p["external_id"] for p in result], ["vid00000002", "vid00000003"])
+        self.assertIsNone(result.failure)
+        self.assertIn("1 videos left out: 1 not live yet", result.warning)
+
+    def test_another_details_failure_keeps_the_video_with_a_warning(self):
+        def details(video_id):
+            if video_id == "vid00000002":
+                raise ValueError("yt-dlp failed (1): ERROR: Sign in to confirm your age")
+            return _details(video_id)
+        self.service._get_video_details = details
+
+        result = self.service.fetch_live_posts(CHANNEL_FEED, 15)
+
+        self.assertEqual(len(result), 3)
+        self.assertEqual(result[1]["metadata"]["details_missing"], "age restricted", "not the bot check")
+        self.assertIsNone(result.failure)
+        self.assertIn("1 videos kept without their details: 1 age restricted", result.warning)
+
+    def test_a_handle_is_resolved_once_from_its_channel_page_and_kept(self):
+        page = '<html><link rel="canonical" href="https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa"></html>'
+        self.pages["https://www.youtube.com/@example"] = page
+
+        first = self.service.fetch_live_posts("@example", 15)
+        again = self.service.fetch_live_posts("@example", 15)
+        known = YouTubeService("postgresql:///unused")
+        known._fetch_text = self.service._fetch_text
+        known._get_video_details = self._details_ok
+        kept = known.fetch_live_posts("@example", 15, channel_id=CHANNEL)
+
+        self.assertEqual(first.recognised, {"youtube_channel_id": CHANNEL}, "kept in the source's settings")
+        self.assertIsNone(kept.recognised, "the settings say it already")
+        self.assertEqual(self.read, ["https://www.youtube.com/@example", CHANNEL_FEED, CHANNEL_FEED, CHANNEL_FEED],
+                         "the page is read once; a known id reads only the feed")
+        self.assertEqual((len(first), len(again), len(kept)), (3, 3, 3))
+
+    def test_a_channel_page_that_says_no_id_falls_back_to_the_listing(self):
+        self.pages["https://www.youtube.com/@example"] = "<html>a consent page</html>"
+        runs = []
+        self.service._run_ytdlp_json = lambda args, timeout=None: runs.append(args) or {"channel_id": CHANNEL}
+
+        self.assertEqual(self.service.feed_url("@example"), (CHANNEL_FEED, CHANNEL))
+        self.assertEqual(runs[0][-1], "https://www.youtube.com/@example/videos")
+        self.assertIn("--playlist-end", runs[0])
+
+    def test_every_address_form_reads_its_feed(self):
+        playlist = "https://www.youtube.com/feeds/videos.xml?playlist_id=PLabc123"
+        self.assertEqual(self.service.feed_url(CHANNEL_FEED), (CHANNEL_FEED, None))
+        self.assertEqual(self.service.feed_url(playlist), (playlist, None))
+        self.assertEqual(self.service.feed_url(CHANNEL), (CHANNEL_FEED, None))
+        self.assertEqual(self.service.feed_url(f"https://www.youtube.com/channel/{CHANNEL}/videos"), (CHANNEL_FEED, None))
+        self.assertEqual(self.service.feed_url("https://www.youtube.com/playlist?list=PLabc123"), (playlist, None))
+        self.assertEqual(self.read, [], "no address needed resolving")
+
+    def test_a_wrong_handle_fails_its_test_read_with_a_404(self):
+        self.service._run_ytdlp_json = lambda args, timeout=None: {"channel_id": "UCbbbbbbbbbbbbbbbbbbbbbb"}
+        with self.assertRaises(ValueError) as failed:
+            self.service.test_read_channel("@example")
+        self.assertIn("404", str(failed.exception))
+        self.service.test_read_channel(CHANNEL_FEED)   # a feed that reads is a source that can be added
+
+    def test_a_video_from_yt_dlp_and_from_the_feed_is_one_post_key(self):
+        """Already-stored videos (built from yt-dlp's details) are never stored twice from the feed."""
+        from_details = self.service._post_from_details("vid00000002", _details("vid00000002"), CHANNEL_FEED)
+        from_feed = feed_post(parse_feed(FEED)[1], CHANNEL_FEED, "the bot check")
+        self.assertEqual((from_details["url"], from_details["external_id"]),
+                         (from_feed["url"], from_feed["external_id"]))
+
+    def test_an_archived_video_is_dated_to_the_second_when_yt_dlp_says(self):
+        dated = self.service._post_from_details("vid00000009", _details("vid00000009", timestamp=1765040412),
+                                                CHANNEL_FEED)
+        undated = self.service._post_from_details("vid00000009", _details("vid00000009"), CHANNEL_FEED)
+        self.assertEqual((dated["date"], dated["date_precision"]),
+                         (datetime(2025, 12, 6, 17, 0, 12, tzinfo=timezone.utc), "exact"))
+        self.assertEqual(undated["date"], datetime(2026, 12, 6, tzinfo=timezone.utc))
+        self.assertNotIn("date_precision", undated, "the upload day alone: stored as a date")
+
+
+class YouTubeKindFeedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_kind_passes_the_kept_channel_id_and_the_stored_lookup(self):
+        calls = []
+
+        class Service:
+            def fetch_live_posts(self, handle, limit, *, channel_id=None, stored=None):
+                calls.append((handle, limit, channel_id, stored))
+                return []
+
+        lookup = object()
+        kind = YouTubeKind(Service(), stored=lookup)
+        await kind.fetch_latest({"handle_or_url": "@example", "platform": "youtube",
+                                 "settings": {"youtube_channel_id": CHANNEL}}, 15)
+        await kind.fetch_latest({"handle_or_url": "@other", "platform": "youtube", "settings": None}, 15)
+        self.assertEqual(calls, [("@example", 15, CHANNEL, lookup), ("@other", 15, None, lookup)])
+
+
+@requires_test_db
+class YouTubeFeedPostsDbTests(unittest.TestCase):
+    """A video kept from the feed without its details is one row, completed in place when its details come."""
+
+    def setUp(self):
+        self.url = db_url()
+        self.repo = PostsRepository(self.url)
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            delete_scratch_sources(cur)
+            self.source = insert_scratch_source(cur, platform="youtube")
+            conn.commit()
+        self.addCleanup(self._clean)
+        self.video = uuid.uuid4().hex[:11]
+
+    def _clean(self):
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            delete_scratch_sources(cur)
+            conn.commit()
+
+    def _save(self, post):
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            saved = self.repo.upsert_post(cur, post, self.source)
+            conn.commit()
+            return saved
+
+    def test_the_feed_post_and_its_details_are_one_row(self):
+        listed = {**parse_feed(FEED)[0], "video_id": self.video}
+        url = f"https://www.youtube.com/watch?v={self.video}"
+        self._save(feed_post(listed, CHANNEL_FEED, "the bot check"))
+        self.assertEqual(self.repo.stored_metadata([url, "https://example.com/none"], ["kind", "details_missing"]),
+                         {url: {"kind": "youtube_video", "details_missing": "the bot check"}})
+
+        service = YouTubeService(self.url)
+        self._save(service._post_from_details(self.video, _details(self.video), CHANNEL_FEED, listed=listed))
+
+        self.assertEqual(self.repo.stored_metadata([url], ["kind", "details_missing"]),
+                         {url: {"kind": "youtube_video"}})
+        with psycopg.connect(self.url) as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*), max(published_at), max(published_precision), max(content) FROM posts "
+                        "WHERE source_id = %s", (self.source,))
+            count, published, precision, content = cur.fetchone()
+        self.assertEqual((count, published, precision),
+                         (1, datetime(2026, 12, 6, 17, 0, 12, tzinfo=timezone.utc), "exact"))
+        self.assertEqual(content, f"Description of {self.video}")
 
 
 if __name__ == "__main__":
