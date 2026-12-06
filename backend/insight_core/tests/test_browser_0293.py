@@ -437,6 +437,20 @@ class SubredditRounds(unittest.IsolatedAsyncioTestCase):
         later = FakeBrowser(statuses=[_status()], listings=[_listing(RECORDS)])
         self.assertEqual(len(await self._kind(later).fetch_latest(self.source, 50)), len(RECORDS))
 
+    async def test_a_spent_hour_is_a_skip_never_a_pause(self):
+        # 0303: the day's budget spread over its hours; this hour's share read, the round waits for the next hour
+        until = (NOW + timedelta(minutes=40)).timestamp()
+        for answer in ("statuses", "listings"):
+            limited = {"state": "limited", "until": until, "reason": "hour", "records": [], "requests": 0,
+                       "actions": 0}
+            browser = FakeBrowser(statuses=[limited if answer == "statuses" else _status()],
+                                  listings=[limited] if answer == "listings" else [])
+            with self.assertRaises(KindUnavailable) as raised:
+                await self._kind(browser).fetch_latest(self.source, 50)
+            self.assertTrue(raised.exception.reason.startswith(reddit.READER_HOUR), answer)
+            kept = self.sessions.get("reddit")
+            self.assertEqual((kept.paused_until if kept else None, kept.last_error if kept else None), (None, None))
+
     async def test_a_login_window_open_is_a_skip_never_a_failure(self):
         browser = FakeBrowser(statuses=[_status()], listings=[{"state": "busy", "reason": "login open", "records": [],
                                                                "actions": 0, "requests": 0}])

@@ -6,11 +6,20 @@ in 4-5 minutes) and at most DAILY_ACTIONS a UTC day. A call needing more actions
 "window"-limited until it fits: never a pause, nothing limited us. The first 429, 403 or challenge pauses the site
 PAUSE_S (an hour), doubling on each repeat while the last pause is under a day old. The state is kept in one JSON file on the state
 volume, so a restart neither bursts nor forgets a pause. Every answer the service gives reads its counts here.
+
+The day is spread over its hours (0303): a reading call (`kind` "listing" or "thread") starts only inside its hour's
+allowance: DAILY_ACTIONS/24 an hour, plus what earlier hours of the same UTC day left unused, at most CARRY_HOURS
+hours' worth (`_roll`). A listing starts while the hour has an action left; what its round spends over is taken from
+the next hours (a debt), so listings come first. A thread read starts only when its whole round fits and still leaves
+the listings their share of the hour (1 - THREAD_SHARE of its allowance): threads read what listings leave and never
+borrow. A call that does not fit is "hour"-limited until the next hour: never a pause, like "window". Calls with no
+kind (a public page's render, the owner's login) and the actions inside a started call are not gated by the hour.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import random
 import tempfile
@@ -28,6 +37,11 @@ WINDOW_ACTIONS = int(os.getenv("BROWSER_WINDOW_ACTIONS", "24"))
 WINDOW_WAIT_MAX_S = 60.0       # an action inside a started call waits this long for the window, else the call stops
 MAX_PAUSE_S = 7 * 86400.0
 REPEAT_WINDOW_S = 86400.0      # a limit within a day of the last pause doubles it; later, it starts over
+HOUR_S = 3600.0
+SPREAD = os.getenv("BROWSER_SPREAD", "1") != "0"                 # "0": the day's budget in one lump (Docker tests)
+CARRY_HOURS = float(os.getenv("BROWSER_CARRY_HOURS", "2"))       # unused hours' allowance carried, at most this much
+THREAD_SHARE = float(os.getenv("BROWSER_THREAD_SHARE", "0.4"))   # of an hour's allowance, what threads may take
+KINDS = ("listing", "thread")                                    # the reading calls the hour gates
 COUNTERS = ("actions", "requests", "renders", "limited", "challenges", "logouts", "refused")
 # What INSIGHT's settings may set (POST /pace): never faster than a reader, never a runaway budget.
 MIN_GAP_S = 3.0
@@ -36,7 +50,8 @@ MAX_BUDGET = 2000
 
 
 class Limited(Exception):
-    """The site may not be acted on until `until` (epoch seconds): paused after a limit, or its day's budget spent."""
+    """The site may not be acted on until `until` (epoch seconds): paused after a limit, its day's budget spent, or
+    (never a pause) the window or the hour's share full."""
 
     def __init__(self, site: str, until: float, reason: str) -> None:
         super().__init__(f"{site} limited until {until:.0f} ({reason})")
@@ -55,10 +70,17 @@ class _Site:
     paused_at: float = 0.0
     reason: str = ""
     times: list = field(default_factory=list)   # the action times inside the window (kept: a restart never bursts)
+    hour: int = -1              # the epoch hour the next two are for (0303)
+    hour_actions: int = 0       # every action on the site in that hour
+    carry: int = 0              # earlier hours' unused allowance (at most CARRY_HOURS' worth), or a debt (negative)
 
 
 def _day(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _next_hour(at: float) -> float:
+    return (int(at // HOUR_S) + 1) * HOUR_S
 
 
 def _next_day(at: float) -> float:
@@ -121,7 +143,45 @@ class Pace:
         today = _day(self.clock())
         if state.day != today:
             state.day, state.actions = today, 0
+        self._roll(state, int(self.clock() // HOUR_S))
         return state
+
+    # ------------------------------------------------------------------ the day spread over its hours (0303)
+
+    def allowance(self, hour: int) -> int:
+        """Epoch hour `hour`'s share of the day's budget: budget/24, the remainder spread so a day's 24 sum to it."""
+        h = hour % 24
+        return self.budget * (h + 1) // 24 - self.budget * h // 24
+
+    def _carry_cap(self) -> int:
+        return int(round(CARRY_HOURS * self.budget / 24))
+
+    def _roll(self, state: _Site, now_hour: int) -> None:
+        """A new hour: what the last one left (its allowance and carry less its actions) is carried, at most
+        CARRY_HOURS' worth, and so is each hour no call came in. A UTC day starts with no unused carry; a debt stays."""
+        if state.hour == now_hour:
+            return
+        if state.hour < 0 or now_hour < state.hour:   # the first call (or a clock set back): a fresh hour
+            state.hour, state.hour_actions, state.carry = now_hour, 0, 0
+            return
+        left = state.carry + self.allowance(state.hour) - state.hour_actions
+        hour = max(state.hour, now_hour - 48)   # after a long sleep two days of empty hours say all there is to say
+        while hour < now_hour:
+            left = min(left, self._carry_cap())
+            hour += 1
+            if hour % 24 == 0:
+                left = min(left, 0)
+            if hour < now_hour:
+                left += self.allowance(hour)
+        state.hour, state.hour_actions, state.carry = now_hour, 0, left
+
+    def _hour_left(self, state: _Site) -> int:
+        """The actions the hour still allows: its allowance plus the carry less what it spent, within the day's."""
+        return min(state.carry + self.allowance(state.hour) - state.hour_actions, self.budget - state.actions)
+
+    def _listing_share(self, state: _Site) -> int:
+        """What a thread read must leave the listings this hour: 1 - THREAD_SHARE of the hour's allowance."""
+        return math.ceil((1 - THREAD_SHARE) * self.allowance(state.hour) - 1e-9)
 
     def count(self, name: str, n: int = 1) -> None:
         today = self.counters.setdefault(_day(self.clock()), {})
@@ -155,15 +215,19 @@ class Pace:
         over = len(state.times) + need - WINDOW_ACTIONS
         return now if over <= 0 else sorted(state.times)[over - 1] + WINDOW_S
 
-    def check(self, site: str, need: int = 1) -> None:
-        """Raises Limited when the site is paused, its day's actions are spent, or `need` actions (a call's most)
-        do not fit in the window."""
+    def check(self, site: str, need: int = 1, kind: Optional[str] = None) -> None:
+        """Raises Limited when the site is paused, its day's actions are spent, a reading call (`kind` listing or
+        thread) does not fit its hour's allowance, or `need` actions (a call's most) do not fit in the window."""
         now = self.clock()
         state = self._site(site)
         if state.paused_until > now:
             raise Limited(site, state.paused_until, state.reason or "paused")
         if state.actions >= self.budget:
             raise Limited(site, _next_day(now), "budget")
+        if SPREAD and kind in KINDS:
+            floor = 1 if kind == "listing" else max(1, int(need)) + self._listing_share(state)
+            if self._hour_left(state) < floor:
+                raise Limited(site, _next_hour(now), "hour")
         until = self._window_until(state, need, now)
         if until > now:
             raise Limited(site, until, "window")
@@ -185,6 +249,7 @@ class Pace:
             self.check(site)
             state = self._site(site)
             state.actions += 1
+            state.hour_actions += 1
             state.last_at = self.clock()
             state.times.append(state.last_at)
             self.recent.setdefault(site, []).append(state.last_at)
@@ -208,4 +273,7 @@ class Pace:
         now = self.clock()
         return {"site": site, "actions_today": state.actions, "budget": self.budget,
                 "paused_until": state.paused_until if state.paused_until > now else None,
-                "reason": state.reason if state.paused_until > now else None}
+                "reason": state.reason if state.paused_until > now else None,
+                "hour": ({"allowance": self.allowance(state.hour), "actions": state.hour_actions,
+                          "carry": state.carry, "left": max(0, self._hour_left(state)),
+                          "next_at": _next_hour(now)} if SPREAD else None)}

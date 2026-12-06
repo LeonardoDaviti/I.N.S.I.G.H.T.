@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import ConnectionsPanel from './ConnectionsPanel';
-import { sessionLine } from './BrowserSessions';
+import { hourLine, sessionLine } from './BrowserSessions';
 import { credentials, substackView } from './fixtures';
 import { makeFakeApi } from '../../test/fakeApi';
 import { renderWithProviders } from '../../test/render';
@@ -31,6 +31,16 @@ describe('Connections → Browser sessions (issue 0293)', () => {
   it('says who is logged in and for how long', () => {
     expect(sessionLine(ROW)).toBe('Reddit: logged in as test_reader · cookie 180 days left');
     expect(sessionLine({ ...ROW, logged_in: false })).toBe('Reddit: log in again');
+  });
+
+  it("says the hour's share (0303: the day read hour by hour)", async () => {
+    const hour = { allowance: 13, actions: 9, carry: 4, left: 8, next_at: 1796086800 };
+    expect(hourLine({ ...ROW, hour })).toBe('This hour: 9 actions, 8 left · the day is read hour by hour');
+    expect(hourLine({ ...ROW, hour: { ...hour, left: 0 } })).toMatch(/^This hour's share is read: next from /);
+    expect(hourLine(ROW)).toBeNull();
+    setup({ getBrowserSessions: vi.fn().mockResolvedValue({ ...VIEW, sites: [{ ...ROW, hour }] }) });
+    const region = await screen.findByRole('region', { name: 'Browser sessions' });
+    expect(within(region).getByText(/This hour: 9 actions, 8 left/)).toBeInTheDocument();
   });
 
   it('is hidden while the browser service is off (the route answers 404)', async () => {

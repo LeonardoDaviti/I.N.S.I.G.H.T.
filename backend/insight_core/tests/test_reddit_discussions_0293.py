@@ -82,12 +82,12 @@ class Pass(_Api):
                                          settings_json=json.dumps({"display_name": "r/examplesub"}))
         self.addCleanup(self.cur.execute, "DELETE FROM sources WHERE id = %s", (self.sub,))
 
-    def reddit_post(self, at=None):
+    def reddit_post(self, at=None, thread="ex6"):
         pid = self.post(title="How we run the example model at home", source=self.sub, at=at)
+        meta = {"reddit": {"points": 95, "comments": 28, "flair": "Question | Help"},
+                "sightings": [{"points": 95, "comments": 28, "seen_at": "x", "seen_on": "r/examplesub/new"}]}
         self.cur.execute("UPDATE posts SET url = %s, metadata = %s::jsonb WHERE id = %s",
-                         (POST_URL, json.dumps({"reddit": {"points": 95, "comments": 28, "flair": "Question | Help"},
-                                                "sightings": [{"points": 95, "comments": 28, "seen_at": "x",
-                                                               "seen_on": "r/examplesub/new"}]}), pid))
+                         (POST_URL.replace("ex6", thread), json.dumps(meta), pid))
         return pid
 
     def run_pass(self, now, browser):
@@ -142,10 +142,10 @@ class Pass(_Api):
 
     def test_a_limited_browser_leaves_the_thread_due_when_reddit_opens_never_a_failure(self):
         # 2026-12-01: three 429 pauses in a row used to end a thread for good (FAIL_STOP); a limit is Reddit's, not
-        # the thread's. Every reason (429, budget, the pace's window) defers it to `until`.
+        # the thread's. Every reason (429, budget, the pace's window or hour) defers it to `until`.
         now = datetime.now(timezone.utc)
         pid = self.reddit_post()
-        for reason in ("429", "budget", "window"):
+        for reason in ("429", "budget", "window", "hour"):
             self.cur.execute("DELETE FROM discussion_threads WHERE post_id = %s", (pid,))
             with self.conn.transaction():
                 MD.want(self.cur, pid)
@@ -163,6 +163,39 @@ class Pass(_Api):
             self.run_pass(now + timedelta(minutes=30), again)                  # still closed: Reddit not asked
             self.assertEqual(again.calls, [], reason)
         self.assertTrue(issubclass(BrowserLimited, Exception))
+    def test_the_12h_and_48h_rereads_only_for_news_and_readers_posts(self):
+        # 0303: Reddit's reads share the browser's day with the listings; a thread is read when wanted and at 2 h, then
+        # again at 12 h and 48 h only while its post is in News or a reader wanted it
+        now = datetime.now(timezone.utc)
+        created = now - timedelta(hours=1)
+        news_post, track_post, readers = (self.reddit_post(at=created, thread=t) for t in ("ex7", "ex8", "ex9"))
+        run = repo.start_run(self.cur, code_version="test", config={})
+        self.cur.execute("""INSERT INTO mx_news (run_id, id, first_at, voices, reports, shares, mentions, score, posts)
+                            VALUES (%s, %s, now(), 1, 1, 0, 0, 1, %s::jsonb)""",
+                         (run, news_post, json.dumps([{"post_id": news_post, "role": "report"}])))
+        with self.conn.transaction():
+            MD._insert(self.cur, [(track_post, MD.thread_for(self.cur, track_post))], "track", now)
+            MD.want(self.cur, readers)
+        answer = thread_answer()
+        answer["post"]["created"] = created.strftime("%Y-%m-%dT%H:%M:%S.000000+0000")
+
+        def fetches():
+            self.cur.execute("SELECT post_id::text, fetches, next_at FROM discussion_threads WHERE post_id = ANY(%s)",
+                             ([news_post, track_post, readers],))
+            return {pid: (n, nxt) for pid, n, nxt in self.cur.fetchall()}
+
+        for at, read in ((now + timedelta(minutes=1), 3), (created + timedelta(hours=2, minutes=1), 3),   # wanted, 2 h
+                         (created + timedelta(hours=12, minutes=1), 2),              # 12 h: News and the reader's
+                         (created + timedelta(hours=48, minutes=1), 2)):             # 48 h: the same two
+            browser = FakeBrowser()
+            browser.threads = [answer]
+            out = self.run_pass(at, browser)
+            self.assertEqual((out["fetched"], len(browser.calls)), (read, read), at - created)
+            self.assertEqual(out["rereads_skipped"], 3 - read, at - created)
+        got = fetches()
+        self.assertEqual((got[news_post][0], got[readers][0], got[track_post][0]), (4, 4, 2))
+        self.assertEqual([got[p][1] for p in (news_post, readers, track_post)], [None, None, None])
+
 
 if __name__ == "__main__":
     unittest.main()
