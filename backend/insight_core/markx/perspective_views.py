@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from insight_core.markx import repo
 from insight_core.markx.labels import wilson
-from insight_core.markx.perspectives import LABELS, WORTH, load_members, pub
+from insight_core.markx.perspectives import LABELS, WORTH, load_members, order, pub
 
 SIGNS = {"original": "★", "new_facts": "+", "opinion": "~", "same": "=", "not_this_story": "×"}
 FACT_ANSWERS = ("right", "not_new", "not_true", "not_about")
@@ -120,6 +120,57 @@ def accuracy(cur: Any, labeller: str = "owner") -> Dict[str, Any]:
     return out
 
 
+def read_sheet(sheet: Optional[Dict[str, Any]], posts: Dict[str, Any], bylines: Dict[str, Dict[str, Any]],
+               rows: Dict[str, Dict[str, Any]], code_original: Optional[str]) -> Optional[Dict[str, Any]]:
+    """A stored sheet as the page shows it, its names and original read now (0305), so a sheet stored before is right
+    without asking again. Each line is credited to its post's writer when its feed did not write it (the byline's
+    author: a repost's @author, a forward's channel), else to its feed. The original is the code's (`code_original`,
+    built.original: the maker's own post first), else the earliest member Haiku labelled original, else the stored
+    one; its time is its published time. `posts`: the story's Members (perspectives.load_members)."""
+    if not sheet:
+        return sheet
+    from insight_core.markx.perspectives import chosen_original, credit, squash
+
+    def name(post: Optional[str], stored: Any = None) -> Any:
+        if post in posts:
+            return (bylines.get(post) or {}).get("author") or posts[post].src_name
+        return stored
+
+    def named(items: Any) -> List[Dict[str, Any]]:
+        return [{**c, "source": name(c.get("post"), c.get("source"))} for c in items or []]
+
+    def facts(items: Any) -> List[Dict[str, Any]]:
+        return [{**f, "sources": list(dict.fromkeys(name(p) for p in f.get("posts") or [] if p in posts))
+                 or f.get("sources") or []} for f in items or []]
+
+    out = dict(sheet)
+    if isinstance(sheet.get("original"), dict):
+        o = dict(sheet["original"])
+        stored = o.get("post")
+        haiku = sorted((p for p, r in rows.items() if p in posts and r.get("label") == "original" and r.get("by") == "haiku"),
+                       key=lambda p: (order(posts[p]), p))
+        post, is_original = chosen_original(code_original if code_original in posts else None, haiku, stored)
+        if post != stored and post in posts:
+            m = posts[post]
+            o.update({"post": post, "is_original": is_original, "title": m.title, "source": credit(m),
+                      "text": squash(m.text)[:260]})
+            o["also"] = [a for a in o.get("also") or [] if a.get("post") != post]
+        if o.get("post") in posts:
+            o["at"] = pub(posts[o["post"]]).isoformat()
+            o["source"] = name(o["post"])
+        o["also"] = named(o.get("also"))
+        out["original"] = o
+    if isinstance(out.get("new_facts"), list):
+        out["new_facts"] = facts(out["new_facts"])
+    if isinstance(out.get("before"), dict):
+        out["before"] = {**out["before"], "facts": facts(out["before"].get("facts")),
+                         "claims": named(out["before"].get("claims"))}
+    for key in ("claims", "opinions", "related"):
+        if isinstance(out.get(key), list):
+            out[key] = named(out[key])
+    return out
+
+
 def story_view(cur: Any, story_id: str) -> Optional[Dict[str, Any]]:
     """The story, its sheet and its members' lines (published order), or None when there is no such story."""
     st = _root(cur, story_id)
@@ -137,7 +188,7 @@ def story_view(cur: Any, story_id: str) -> Optional[Dict[str, Any]]:
     persp, facts = owner_labels(cur, sid)
     lines = []
     for pid in sorted((p for p in set(members) | set(rows) if p not in folded and p in posts),
-                      key=lambda p: (pub(posts[p]), p)):
+                      key=lambda p: (order(posts[p]), p)):
         r = rows.get(pid)
         line = {"post": pid, "member": pid in members, "label": r["label"] if r else None,
                 "sign": SIGNS.get(r["label"]) if r else None, "by": r["by"] if r else None,
@@ -153,11 +204,13 @@ def story_view(cur: Any, story_id: str) -> Optional[Dict[str, Any]]:
     from insight_core.utils.byline import bylines
     bys = bylines(cur, posts)   # who wrote each, via whom
     from insight_core.markx import entity_views
+    how = built.build(cur, [sid]).get(sid)
     return {
         "story": {"id": sid, "headline": st.get("headline"), "first_at": st.get("first_at")},
         "things": entity_views.story_things(cur, members),
-        "built": built.build(cur, [sid]).get(sid),
-        "judged": bool(rows), "sheet": sheet,
+        "built": how,
+        "judged": bool(rows),
+        "sheet": read_sheet(sheet, posts, bys, rows, ((how or {}).get("original") or {}).get("post")),
         "header": {"text": acc["text"], "source": acc["source"], "labels": acc["labels"]},
         "members": lines,
         "counts": {"members": len(members), "worth": sum(1 for l in lines if l["worth"]),

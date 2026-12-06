@@ -19,7 +19,7 @@ from insight_core.utils.post_fields import (CITES_KEY, COLLECTED_KEY, MOVED_KEY,
                                            STORY_ONLY_KEY, TAKEN_KEY, build_post_fields)
 from insight_core.utils import own_pages
 from insight_core.utils.url_normalization import canonicalize_url, extract_url_host, normalize_url
-from insight_core.utils.story_rules import date_alone
+from insight_core.utils.story_rules import FIXED_CLOCK_POSTS, clock, date_alone, fixed_clock, midnight_where_stated
 from insight_core.utils.json_safe import json_default
 from insight_core.db.repo_page_watch import UPDATE_KEY, PageWatchRepository
 from insight_core.db.repo_post_parts import PostPartsRepository
@@ -47,6 +47,8 @@ TELEGRAM_POST_PREFIX = "https://t.me/"
 # 2027"), a scheduled event. The slack covers time zones and clocks a little ahead.
 AHEAD_SLACK = timedelta(days=1)
 STATED_DATE_KEY = "stated_date"
+# When a page says it last changed (page_watch), or the later date a feed gave a stored post (0305)
+MODIFIED_KEY = "modified"
 
 
 def not_ahead(post: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -65,15 +67,46 @@ def not_ahead(post: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str,
 
 def published_precision(post: Dict[str, Any]) -> str:
     """How precise a post's date is (posts.published_precision): "none" (no date), "seen" (dated when first
-    seen), "month" (a page that states only its month: the 1st, page_watch.DATED_BY_MONTH), "date" (no time of day,
-    or stored as 00:00:00 UTC), else "exact"."""
+    seen), "month" (a page that states only its month: the 1st, page_watch.DATED_BY_MONTH), "date" (no time of day:
+    00:00:00 UTC, or midnight in the zone it was given in, "00:00 -0800"), else "exact". A date at its source's
+    fixed clock time (`with_fixed_clock`) is told "date" by save_batch."""
     date = post.get("date")
     if not isinstance(date, datetime):
         return "seen" if post.get("date_precision") == "seen" else "none"
     told = post.get("date_precision")
     if told == "before":   # no date given; bounded by the feed's next older dated item (parsing._bound_undated)
         return "none"
-    return told if told in ("date", "exact", "month") else "date" if date_alone(date) else "exact"
+    if told in ("date", "exact", "month"):
+        return told
+    return "date" if date_alone(date) or (date.tzinfo is not None and midnight_where_stated(date)) else "exact"
+
+
+def dated_times(drafts: Iterable[Dict[str, Any]]) -> List[datetime]:
+    """The dates of `drafts` the fixed-clock rule reads (story_rules.fixed_clock): those given as "exact" or "date",
+    newest first."""
+    got = [post["date"] for post in drafts
+           if isinstance(post.get("date"), datetime) and published_precision(post) in ("exact", "date")]
+    return sorted(got, reverse=True)
+
+
+# Each source's newest dated posts (exact or date, not midnight UTC), newest first, FIXED_CLOCK_POSTS at most: the
+# fixed-clock rule's stored half (save_batch; scripts/mark_fixed_clocks.py).
+NEWEST_DATED_SQL = f"""
+    SELECT s.id::text, x.published_at FROM unnest(%(ids)s::uuid[]) AS s(id) CROSS JOIN LATERAL (
+      SELECT p.published_at FROM posts p WHERE p.source_id = s.id AND p.published_at IS NOT NULL
+         AND p.published_precision IN ('exact', 'date')
+         AND (p.published_at AT TIME ZONE 'UTC')::time <> time '00:00'
+       ORDER BY p.published_at DESC LIMIT {FIXED_CLOCK_POSTS}) x
+"""
+
+
+def with_fixed_clock(post: Dict[str, Any], clocks: frozenset) -> Dict[str, Any]:
+    """The draft to save: an "exact" date at its source's fixed clock time (`clocks`, story_rules.fixed_clock) is a
+    date ("date"); any other draft unchanged (the same dict)."""
+    date = post.get("date")
+    if not clocks or not isinstance(date, datetime) or published_precision(post) != "exact" or clock(date) not in clocks:
+        return post
+    return {**post, "date_precision": "date"}
 
 
 def _env_commit_batch() -> int:
@@ -766,6 +799,16 @@ class PostsRepository:
                     f" '{TAKEN_KEY}', {row}metadata -> '{TAKEN_KEY}', '{CITES_KEY}', {row}metadata -> '{CITES_KEY}',"
                     f" '{COLLECTED_KEY}', {row}metadata -> '{COLLECTED_KEY}'))"
                     f" || {self._sightings(row)}")
+        # A stored exact date stays (0305): a re-fetch never moves it later (a feed that re-stamps its items) nor
+        # replaces it with a less precise one; an earlier exact date, or any date over "seen"/"date", is taken.
+        new_at = "%(published_at)s::timestamptz"
+        held = (f"({row}published_precision = 'exact' AND {row}published_at IS NOT NULL AND {new_at} IS NOT NULL"
+                f" AND {new_at} <> {row}published_at"
+                f" AND ({new_at} > {row}published_at OR %(published_precision)s::text <> 'exact'))")
+        # the later date a feed gave is kept as when the page changed (metadata `modified`), unless the kind says
+        metadata += (f" || CASE WHEN {held} AND {new_at} > {row}published_at"
+                     f" AND NOT COALESCE(%(metadata)s::jsonb, '{{}}'::jsonb) ? '{MODIFIED_KEY}'"
+                     f" THEN jsonb_build_object('{MODIFIED_KEY}', to_jsonb({new_at})) ELSE '{{}}'::jsonb END")
         assignments: List[str] = []
         if set_url:
             assignments.append("url = %(url)s")
@@ -773,9 +816,12 @@ class PostsRepository:
             assignments.append(f"external_id = COALESCE(%(external_id)s, {row}external_id)")
         assignments.extend([
             # An undated item is dated when first seen; a stored date is never moved by "seen".
-            f"published_at = COALESCE(%(published_at)s, {row}published_at,"
-            f" CASE WHEN %(published_precision)s::text = 'seen' THEN {row}fetched_at END)",
-            f"published_precision = CASE WHEN %(published_at)s::timestamptz IS NOT NULL THEN %(published_precision)s"
+            f"published_at = CASE WHEN {held} THEN {row}published_at ELSE COALESCE(%(published_at)s, {row}published_at,"
+            f" CASE WHEN %(published_precision)s::text = 'seen' THEN {row}fetched_at END) END",
+            # a date the same instant as stored stays a date (a fixed clock time told by the repair, 0305)
+            f"published_precision = CASE WHEN {held} THEN {row}published_precision"
+            f" WHEN {row}published_precision = 'date' AND {new_at} = {row}published_at THEN 'date'"
+            f" WHEN %(published_at)s::timestamptz IS NOT NULL THEN %(published_precision)s"
             f" WHEN {row}published_at IS NULL AND %(published_precision)s::text = 'seen' THEN 'seen'"
             f" ELSE {row}published_precision END",
             f"title = COALESCE(%(title)s, {row}title)",
@@ -901,8 +947,9 @@ class PostsRepository:
                             " WHERE source_id = ANY(%s::uuid[]) AND last_success_at IS NOT NULL",
                             (list({str(draft.source_id) for draft in drafts}),))
                 read_before = {str(source_id): at for source_id, at in cur.fetchall()}
+            clocks = self.fixed_clocks(cur, drafts)
             for index, draft in enumerate(drafts, start=1):
-                post = dict(draft.post)
+                post = with_fixed_clock(dict(draft.post), clocks.get(str(draft.source_id), frozenset()))
                 post.pop("_source_id", None)
                 backlog = bool(post.pop(BACKLOG_KEY, False))
                 try:
@@ -953,6 +1000,27 @@ class PostsRepository:
                     self.logger.error("Item filter: could not mark the new posts: %s", exc)
         commit()
         return result
+
+    @staticmethod
+    def fixed_clocks(cur: Cursor, drafts: Sequence[PostDraft]) -> Dict[str, frozenset]:
+        """{source: its fixed clock times (story_rules.fixed_clock)} over each source's newest dated posts: the
+        batch's own drafts (a feed brings its newest items again), topped up from the stored posts when they are fewer
+        than FIXED_CLOCK_POSTS (one query for those sources). Sources with none are left out."""
+        posts_of: Dict[str, List[Dict[str, Any]]] = {}
+        for draft in drafts:
+            posts_of.setdefault(str(draft.source_id), []).append(draft.post)
+        dated = {sid: dated_times(posts) for sid, posts in posts_of.items()}
+        short = sorted(sid for sid, got in dated.items() if len(got) < FIXED_CLOCK_POSTS)
+        if short:
+            cur.execute(NEWEST_DATED_SQL, {"ids": short})
+            stored: Dict[str, List[datetime]] = {}
+            for sid, at in cur.fetchall():
+                stored.setdefault(sid, []).append(at)
+            for sid in short:   # the drafts first: a re-fetched item's stored copy counts once in the newest
+                seen = set(dated[sid])
+                dated[sid] = sorted(dated[sid] + [t for t in stored.get(sid, ()) if t not in seen], reverse=True)
+        out = {sid: fixed_clock(got) for sid, got in dated.items()}
+        return {sid: got for sid, got in out.items() if got}
 
     def _fold_albums(self, cur: Cursor, source_ids: Iterable[str]) -> None:
         """A Telegram album is one post (0069): fold_telegram_albums joins the bridge's picture items to the post they

@@ -210,9 +210,9 @@ class Consumers(unittest.TestCase):
                 rnd, posts, stories, rows = self.world(seed)
                 self.assertEqual(folds.story_folds(self.cur, stories), old_story_folds(self.cur, stories))
                 # members in any order: neither query orders its rows; built's members also carry their source's kind
-                # (a saved page is no voice, 0189)
-                by_id = lambda got: {s: sorted(({k: v for k, v in m.items() if k != "kind"} for m in ms),  # noqa: E731
-                                               key=lambda m: m["id"]) for s, ms in got.items()}
+                # (a saved page is no voice, 0189) and their date's precision (a date alone spans its day, 0305)
+                by_id = lambda got: {s: sorted(({k: v for k, v in m.items() if k not in ("kind", "precision")}  # noqa
+                                                for m in ms), key=lambda m: m["id"]) for s, ms in got.items()}
                 self.assertEqual(by_id(built._load(self.cur, stories)), by_id(old_built_load(self.cur, stories)))
                 for _ in range(3):
                     lo = T0 + rnd.randint(0, 30 * 24) * H

@@ -135,7 +135,7 @@ class RealRepairs(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(names), {"hide_listing_pages", "repair_track_rows", "repair_saved_titles",
                                       "repair_foreign_pages", "reopen_failed_track_v3", "reddit_one_source",
-                                      "restart_limited_threads"})
+                                      "restart_limited_threads", "mark_fixed_clocks"})
         self.assertTrue(all(r.version and r.title for r in D.REPAIRS))
 
 

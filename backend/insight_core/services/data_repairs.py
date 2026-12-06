@@ -128,6 +128,16 @@ def _restart_limited_threads(db_url: str, dry_run: bool) -> Dict[str, Any]:
     return {"counts": {"threads read again": out["restarted"]}, "sample": sample}
 
 
+def _mark_fixed_clocks(db_url: str, dry_run: bool) -> Dict[str, Any]:
+    from insight_core.scripts import mark_fixed_clocks
+    with _connect(db_url) as conn:
+        out = mark_fixed_clocks.run(conn, dry_run=dry_run)
+    sample = [{"label": f"{s['name']}: {s['posts']} posts at {', '.join(s['clocks'])} UTC", "source_id": s["source"],
+               **({"post_id": s["sample"][0]["post_id"], "url": s["sample"][0]["url"]} if s["sample"] else {})}
+              for s in sorted(out["sources"], key=lambda s: -s["posts"])]
+    return {"counts": {"posts made dates": out["posts"], "sources": len(out["sources"])}, "sample": sample}
+
+
 REPAIRS: Sequence[Repair] = (
     Repair("hide_listing_pages", "v10.35", "Hide stored listing pages",
            "Tag, category and author listing pages stored as posts are hidden through their source's item filter.",
@@ -154,6 +164,10 @@ REPAIRS: Sequence[Repair] = (
     Repair("restart_limited_threads", "v10.62", "Read again the threads a Reddit pause stopped",
            "Discussion threads stopped only because the browser was paused (a 429, the day's budget) are due again.",
            _restart_limited_threads),
+    Repair("mark_fixed_clocks", "v10.68", "Read a source's fixed clock time as a date",
+           "A source whose dates nearly all share one clock time (08:00 every day) gives dates, not times: its posts "
+           "at that time become dates, so they never set a story's start ahead of a timed report that day.",
+           _mark_fixed_clocks),
 )
 
 
