@@ -119,6 +119,19 @@ class TrackFeed(_Tracks):
                                                            "newest_cursor": top})
         self.assertEqual((status, len(body["ids"])), (200, 3), body)
 
+    def test_search_inside_a_topic_track_searches_its_posts(self):
+        # 0307: the scope was read as the folder's sources, so a track's posts from elsewhere were never found
+        from insight_core.db.repo_search import SearchQuery
+        w = self.world()
+
+        def found(q):
+            got = self.reader.search(SearchQuery.parse(q=q, scope=f"folder:{self.folder}", order="newest"))
+            return [i["id"] for i in got["items"]]
+        self.assertEqual(found("passive"), [w["p_ok"]])                                 # its posts from other sources
+        self.assertEqual(found("active"), [w["a_in"], w["a_in_old"]])                   # never one judged out
+        os.environ["INSIGHT_MARKX"] = "off"                                             # a folder: its sources
+        self.assertEqual(set(found("active")), {w["a_wait"], w["a_in"], w["a_out"], w["a_in_old"]})
+
     def test_the_count_and_the_waiting(self):
         w = self.world()
         self.assertEqual(self.counts()[self.folder], {"unread": 3, "discover": 1, "count": 4, "waiting": 1})

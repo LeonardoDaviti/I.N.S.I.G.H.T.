@@ -235,12 +235,12 @@ def rows_of(cur: Any, stories: Dict[str, Tuple[List[str], Set[str]]], since: dat
                 own = _own_start(stories[sid][0], sp)
                 if own is not None:
                     first[sid] = own
-    story_of: Dict[str, str] = {}
-    for sid, (members, _m) in sorted(stories.items()):   # each post names its own story (the lowest id of several)
+    stories_of: Dict[str, List[str]] = defaultdict(list)   # each post's stories (a post may be in several)
+    for sid, (members, _m) in sorted(stories.items()):
         if sid in made_of and not sid.startswith("one:"):
             for p in members:
                 if p in sp:
-                    story_of.setdefault(p, sid)
+                    stories_of[p].append(sid)
     from insight_core.markx import incremental
     found = incremental.surges(cur, memo)
     from insight_core.markx import built as mx_built
@@ -253,11 +253,26 @@ def rows_of(cur: Any, stories: Dict[str, Tuple[List[str], Set[str]]], since: dat
     made = NewsService.rows(posts=list(sp.values()), stories=built, found=found, since=since, judged=judged)
     out = []
     for s in made:
+        story_of = post_stories([(p.id, p.voice) for p in s.posts], stories_of)
         out.append({"id": s.id, "first_at": s.first_at, "voices": s.voices, "reports": s.reports, "shares": s.shares,
                     "mentions": s.mentions, "score": round(s.score, 2),
                     "posts": [{"post_id": p.id, "role": s.roles[p.id], "voice": p.voice, "name": s.names.get(p.id),
                                "position": n, "story": story_of.get(p.id)} for n, p in enumerate(s.posts)]})
     return out
+
+
+def post_stories(posts: Sequence[Tuple[str, Optional[str]]], stories_of: Mapping[str, Sequence[str]]) -> Dict[str, str]:
+    """Pure: {post: the story it names in its row} for a row's posts [(post, voice)]: of a post's stories
+    (`stories_of`), the one holding most of the row's voices, then most of its posts, then the lowest id (0307: the
+    lowest id alone named a one-voice side thread, so the Neon row opened it, and two rows shared one headline)."""
+    voices: Dict[str, Set[str]] = defaultdict(set)
+    count: Counter = Counter()
+    for pid, voice in posts:
+        for sid in stories_of.get(pid, ()):
+            voices[sid].add(voice or pid)
+            count[sid] += 1
+    return {pid: min(stories_of[pid], key=lambda sid: (-len(voices[sid]), -count[sid], sid))
+            for pid, _v in posts if stories_of.get(pid)}
 
 
 def _signature(rows: Iterable[Dict[str, Any]]) -> Set[str]:
@@ -522,7 +537,7 @@ def briefing(cur: Any, *, ask: Any, now: datetime, hour: int, limit: int) -> Dic
     if got is None:
         return {"asked": True, "answered": False}
     answer, call = got
-    keys = {f"s{n}": str(r["posts"][0].get("story") or r["id"]) for n, r in enumerate(rows, 1)}
+    keys = {f"s{n}": str(main_story(r) or r["id"]) for n, r in enumerate(rows, 1)}
     lines = [{"text": line.get("text"), "keys": line.get("stories") or [],
               "stories": [keys[k] for k in (line.get("stories") or []) if k in keys],
               "rows": [str(rows[int(k[1:]) - 1]["id"]) for k in (line.get("stories") or [])
@@ -824,7 +839,7 @@ def pages(cur: Any, *, views: Optional[Iterable[str]] = None, now: Optional[date
                                 "mention": mention_of.get(pid)})
         items.append({"id": str(r["id"]), "tag": r["tag"], "headline": heads[str(r["id"])], "first_at": r["first_at"],
                       "voices": r["voices"], "reports": r["reports"], "shares": r["shares"], "mentions": r["mentions"],
-                      "score": float(r["score"]), "story": (r["posts"] or [{}])[0].get("story"), "posts": lines,
+                      "score": float(r["score"]), "story": main_story(r), "posts": lines,
                       "removed": removed,
                       "surging": list({s["id"]: s for p in mine for s in surging.get(p, [])}.values()),
                       "ix": [{"id": nid, "title": ix_titles.get(nid), **(ix_meta.get(nid) or {})} for nid in ix_hit]})

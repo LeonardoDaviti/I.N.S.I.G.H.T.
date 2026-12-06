@@ -13,8 +13,8 @@ import dataclasses
 import html
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional
-from urllib.parse import parse_qsl, urljoin, urlparse
+from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qsl, unquote, urljoin, urlparse
 
 from insight_core.utils.addresses import PLATFORM_SITES, bare, host_of, is_tweet, publication_of, site_of, tweet_author
 from insight_core.utils.url_normalization import has_query_mark, normalize_url
@@ -405,3 +405,116 @@ def _with_mentions(out: List[PostLink], text: str, platform: Optional[str], post
         seen.add(url)
         out.append(PostLink(url, site_of(host_of(url)), len(out), "@" + url.rsplit("/", 1)[1], None, "mention"))
     return out
+
+
+# ---- a post's links as the reader opens them (0307) -----------------------------------------------------------
+#
+# The stored HTML keeps the links as the feed wrote them; the post page gets them public and absolute
+# (`public_html`, at output, never stored): a link into your Nitter or the Telegram bridge (LAN hosts the reader's
+# browser may not reach) is its x.com or t.me address; a relative link or picture is resolved against the post's own
+# public address, not INSIGHT's host; a scheme-less address ("t.me/…", "habr.com/…", "Sand.ai") is https.
+
+LINK_ATTR = re.compile(r'(<a\b[^>]*?\bhref\s*=\s*)(["\'])(.*?)\2', re.I | re.S)
+IMG_ATTR = re.compile(r'(<img\b[^>]*?\bsrc\s*=\s*)(["\'])(.*?)\2', re.I | re.S)
+# hrefs left as they are: an anchor in the page, mail, phone, inline data, a script
+KEPT_HREF = re.compile(r'^(#|mailto:|tel:|data:|javascript:|sms:|magnet:)', re.I)
+HAS_SCHEME = re.compile(r'^[a-z][a-z0-9+.-]*:', re.I)
+# a scheme-less address: a host of 2+ labels whose last is a word (a top-level domain), then a path, query or end
+HOST_LIKE = re.compile(r'^(?:www\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})(?::\d{1,5})?(?=[/?#]|$)', re.I)
+# a relative file name is no host: "index.html", "notes.md", "logo.png"
+FILE_ENDINGS = frozenset({"html", "htm", "php", "asp", "aspx", "jsp", "cgi", "md", "txt", "xml", "json", "css", "js",
+                          "png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "mp4", "webm", "mp3", "zip", "gz", "tar",
+                          "rss", "atom", "ipynb", "py", "csv", "doc", "docx", "ppt", "pptx", "xls", "xlsx"})
+TELEGRAM_CHANNEL = re.compile(r'^[A-Za-z][A-Za-z0-9_]{3,}$')
+
+
+def _bridge_hosts() -> tuple:
+    """(your Nitter hosts, the Telegram bridge hosts): the ingestion's own lists, IP addresses left out."""
+    global _BRIDGES
+    if _BRIDGES is None:
+        from insight_core.ingestion.kinds.nitter_rss import NITTER_HOSTS
+        from insight_core.ingestion.kinds.telegram_rss import TELEGRAM_RSS_HOSTS
+        named = lambda hosts: frozenset(h for h in hosts if h and not re.match(r'^[\d.:]+$', h))
+        _BRIDGES = (named(NITTER_HOSTS), named(TELEGRAM_RSS_HOSTS))
+    return _BRIDGES
+
+
+_BRIDGES: Optional[tuple] = None
+
+
+def public_address(url: Optional[str]) -> Optional[str]:
+    """An absolute address as anyone opens it: your Nitter's is its x.com address (a `/pic/…` picture its
+    pbs.twimg.com one, the `#m` anchor dropped), the Telegram bridge's its t.me address (`/media/<channel>/<id>/…`,
+    `/rss/<channel>`, `/<channel>/<id>`, `/<channel>`); any other as it is."""
+    if not url:
+        return url
+    try:
+        parts = urlparse(url)
+    except ValueError:
+        return url
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or not host:
+        return url
+    nitters, bridges = _bridge_hosts()
+    query = f"?{parts.query}" if parts.query else ""
+    if host in nitters:
+        if parts.path.startswith("/pic/"):
+            rest = unquote(parts.path[len("/pic/"):])
+            rest = rest[len("orig/"):] if rest.startswith("orig/") else rest
+            return f"https://pbs.twimg.com/{rest.lstrip('/')}{query}"
+        anchor = f"#{parts.fragment}" if parts.fragment and parts.fragment != "m" else ""
+        return f"https://x.com{parts.path or '/'}{query}{anchor}"
+    if host in bridges:
+        seg = [s for s in parts.path.split("/") if s]
+        if len(seg) >= 3 and seg[0] == "media" and TELEGRAM_CHANNEL.match(seg[1]) and seg[2].isdigit():
+            return f"https://t.me/{seg[1]}/{seg[2]}"
+        if len(seg) == 2 and seg[0] == "rss" and TELEGRAM_CHANNEL.match(seg[1]):
+            return f"https://t.me/{seg[1]}"
+        if 1 <= len(seg) <= 2 and TELEGRAM_CHANNEL.match(seg[0]) and seg[0] not in ("rss", "media") \
+                and (len(seg) == 1 or seg[1].isdigit()):
+            return "https://t.me/" + "/".join(seg)
+    return url
+
+
+def public_href(href: str, base: Optional[str], *, picture: bool = False) -> str:
+    """One href (or a picture's src) as the reader opens it, `base` the post's own public address: see
+    `public_address`; a relative one resolved against `base`; `//host/…` and a scheme-less address https. A picture
+    on a bridge stays (the reader reads pictures through /api/media), and a picture's src is never read as a host."""
+    raw = href
+    href = href.strip()
+    if not href or KEPT_HREF.match(href):
+        return raw
+    if href.startswith("//"):
+        href = "https:" + href
+    elif not HAS_SCHEME.match(href):
+        host = None if picture or href.startswith((".", "/", "?")) else HOST_LIKE.match(href)
+        if host and host.group(1).lower() not in FILE_ENDINGS:
+            href = "https://" + href
+        elif base:
+            try:
+                href = urljoin(base, href)
+            except ValueError:
+                return raw
+        else:
+            return raw
+    if picture:
+        return href
+    return public_address(href) or href
+
+
+def public_html(content_html: Optional[str], post_url: Optional[str]) -> Optional[str]:
+    """A post's HTML for the reader (0307): every link public and absolute (`public_href`), every picture's src
+    absolute, against the post's own public address. Escaped HTML (Reddit's) is left as it is."""
+    if not content_html or ("<a" not in content_html.lower() and "<img" not in content_html.lower()):
+        return content_html
+    base = public_address(post_url) if post_url else None   # a picture resolves against the post's own address:
+                                                              # the reader reads it through /api/media
+    def swap(picture: bool) -> Any:
+        def one(m: "re.Match[str]") -> str:
+            old = html.unescape(m.group(3))
+            new = public_href(old, post_url if picture else base, picture=picture)
+            if new == old:
+                return m.group(0)
+            return f"{m.group(1)}{m.group(2)}{html.escape(new, quote=True)}{m.group(2)}"
+        return one
+    return IMG_ATTR.sub(swap(True), LINK_ATTR.sub(swap(False), content_html))

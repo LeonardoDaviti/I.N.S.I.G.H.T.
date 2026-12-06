@@ -31,6 +31,9 @@ is clipped to +-P_MAX and the row's factor is exp(SCALE * p), x0.47 to x2.1. `wh
 place in the row (`presence`: a subject or actor of the lead or of most posts fully, a mention in one member not at
 all), a source by its share of the row (`source_share`: the lead's fully); a reason names a thing, source or kind by
 its shown name, never an id or an address, and one with no such name is no reason (`shown_name`, `source_names`).
+v10.68 (0307): `why` is the largest reason of the row's own sign (a lowered row never says what raised it), and a
+thing is always its merge root (`Roots`: a pin, else the mention's entity, then its root, as the story page reads
+it): the facts, the learned weights, the taps and the facts kept before a merge (`rooted`) alike.
 
 **Where it runs.** The facts and the learned weights in the jobs process (news_rank.keep); the API reads the taps and
 the learned weights of the shown rows' keys only (`weights`: one small query each) and scores each row in Python.
@@ -98,6 +101,97 @@ def subtype_kind(typed: Sequence[Tuple[Optional[str], Optional[str]]]) -> Option
     if st == "build":
         return _build_kind(t)
     return {"key": f"{t}/{st}", "words": SUBTYPE_WORDS.get(st, st.replace("_", " "))}
+
+
+# ---- things through the merges (v10.68, 0307) --------------------------------------------------------------
+
+class Roots:
+    """The merge book as the story page reads it (entity_views.story_things): a mention's entity is its pin's, else
+    its own, then its root. Reads the current redirects (few) and the pins of `posts` (none: no pin is read)."""
+
+    def __init__(self, cur: Any, posts: Sequence[str] = ()) -> None:
+        from insight_core.markx import later
+        self._cur = cur
+        self._ids = later._Ids(cur)
+        self._ids.pin(cur, list(posts))
+        self._shown: Dict[str, Optional[Dict[str, Any]]] = {}
+
+    def root(self, eid: Optional[str]) -> Optional[str]:
+        return self._ids.root(eid)
+
+    def of(self, post: str, guide: str, n: int, eid: Optional[str]) -> Optional[str]:
+        return self._ids.of(post, guide, n, eid)
+
+    def pin(self, posts: Sequence[str]) -> None:
+        """Read the pins of these posts too."""
+        self._ids.pin(self._cur, list(posts))
+
+    def members(self, roots: Iterable[str]) -> Dict[str, str]:
+        """{entity: its root} of every entity merged into one of `roots` (the roots themselves too)."""
+        return self._ids.members(roots)
+
+    def pinned_into(self, roots: Iterable[str]) -> Dict[Tuple[str, str, int], str]:
+        """{(post, guide, n): root} of every current pin whose entity's root is one of `roots` (read and kept)."""
+        roots = set(roots)
+        members = sorted(i for i in self.members(roots) if _ID.match(i))
+        if members:
+            self._cur.execute("""SELECT post_id::text, guide, n, entity_id::text FROM mx_entity_pins
+                                  WHERE undone_at IS NULL AND entity_id = ANY(%s::uuid[])""", (members,))
+            self._ids.pins.update({(p, g, n): e for p, g, n, e in self._cur.fetchall()})
+        return {k: r for k, e in self._ids.pins.items() if (r := self.root(e)) in roots}
+
+    def shown(self, roots: Iterable[Optional[str]]) -> Dict[str, Dict[str, Any]]:
+        """{root: {name, type, maker}} as its entity is shown (shown name and type first); a root that is no entity
+        now (a not-entity, or gone) is left out."""
+        roots = [r for r in roots if r]
+        todo = sorted({r for r in roots if _ID.match(r) and r not in self._shown})
+        if todo:
+            self._cur.execute("""SELECT id::text, COALESCE(shown_name, name), COALESCE(shown_type, type), maker, status
+                                   FROM mx_entities WHERE id = ANY(%s::uuid[])""", (todo,))
+            self._shown.update({r: None for r in todo})
+            for eid, name, typ, maker, status in self._cur.fetchall():
+                if status != "not_entity":
+                    self._shown[eid] = {"name": name, "type": typ, "maker": maker}
+        return {r: self._shown[r] for r in roots if self._shown.get(r) is not None}
+
+
+def merged_things(things: Sequence[Dict[str, Any]], root_of: Callable[[str], Optional[str]],
+                  shown: Mapping[str, Dict[str, Any]] = {}) -> List[Dict[str, Any]]:
+    """Pure: a row's kept things read through the merges, in their order: each thing as its root (`root_of`), named
+    as the root is shown (`shown`, else its own name); two things of one root are one (its best role and lead role,
+    its most posts and core posts, at the first one's place)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for t in things:
+        r = root_of(t["id"]) or t["id"]
+        got = out.get(r)
+        if got is None:
+            s = shown.get(r) if r != t["id"] else None
+            out[r] = {**t, "id": r, **({"name": s["name"] or t.get("name"), "type": s["type"] or t.get("type")}
+                                      if s else {})}
+            continue
+        for k in ("role", "lead_role"):
+            if t.get(k) in ROLES and (got.get(k) not in ROLES or ROLES.index(t[k]) < ROLES.index(got[k])):
+                got[k] = t[k]
+        for k in ("posts", "core"):
+            if k in t:
+                got[k] = max(int(got.get(k) or 0), int(t[k] or 0))
+    return list(out.values())
+
+
+def rooted(cur: Any, facts: Iterable[Optional[Dict[str, Any]]]
+           ) -> Callable[[Optional[Dict[str, Any]]], Optional[Dict[str, Any]]]:
+    """For kept facts (kept before a merge, or before v10.68): a function giving each with its things read through
+    the current merges (`merged_things`); one read of the redirects and one of the roots' names."""
+    facts = [f for f in facts if f]
+    book = Roots(cur)
+    roots = {t["id"]: book.root(t["id"]) for f in facts for t in f.get("things") or []}
+    shown = book.shown([r for t, r in roots.items() if r and r != t])
+
+    def one(f: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not f or not f.get("things"):
+            return f
+        return {**f, "things": merged_things(f["things"], lambda t: roots.get(t, t), shown)}
+    return one
 
 
 # ---- what a row is made of ---------------------------------------------------------------------------------
@@ -199,13 +293,20 @@ def row_facts(cur: Any, rows: Sequence[Dict[str, Any]], events: Mapping[str, Opt
             source_of[pid] = sid
             for rid in of_post[pid]:
                 sources[rid].append(sid)
-        cur.execute("""SELECT m.post_id::text, m.role, m.entity_id::text, COALESCE(e.shown_name, e.name, m.name),
-                              COALESCE(e.shown_type, e.type, m.type), e.maker
-                         FROM mx_mentions_now m JOIN mx_entities e ON e.id = m.entity_id
-                        WHERE m.post_id = ANY(%s::uuid[]) AND m.role = ANY(%s)""", (ids, list(ROLES)))
-        for row in cur.fetchall():
-            for rid in of_post[row[0]]:
-                mentions[rid].append(row)
+        cur.execute("""SELECT m.post_id::text, m.role, m.guide, m.n, m.entity_id::text, m.name, m.type
+                         FROM mx_mentions_now m
+                        WHERE m.post_id = ANY(%s::uuid[]) AND m.role = ANY(%s) AND m.entity_id IS NOT NULL""",
+                    (ids, list(ROLES)))
+        got = cur.fetchall()
+        book = Roots(cur, ids)
+        shown = book.shown([book.of(pid, g, n, eid) for pid, _r, g, n, eid, _nm, _t in got])
+        for pid, role, g, n, eid, name, typ in got:
+            root = book.of(pid, g, n, eid)
+            if root not in shown:      # no entity now (a not-entity, gone)
+                continue
+            e = shown[root]
+            for rid in of_post[pid]:
+                mentions[rid].append((pid, role, root, e["name"] or name, e["type"] or typ, e["maker"]))
     types = event_types.of_posts(cur, ids) if ids else {}
     typed = {str(r["id"]): [(types[p["post_id"]].type, types[p["post_id"]].subtype) for p in r.get("posts") or []
                             if p["post_id"] in types] for r in rows}
@@ -228,11 +329,14 @@ def teach(cur: Any, *, dim: str, key: str, answer: str, name: Optional[str] = No
         raise ValueError(f"answer must be one of {', '.join(ANSWERS)}")
     if not (key or "").strip():
         raise ValueError("key is empty")
+    key = key.strip()
+    if dim == "thing" and _ID.match(key):   # a thing is taught as its merge root (0307): one tap, the whole thing
+        key = Roots(cur).root(key) or key
     cur.execute("""INSERT INTO mx_interests (dim, key, name, answer, row_id, post_id, origin, created_at)
                    VALUES (%s, %s, %s, %s, %s, %s, %s, clock_timestamp()) RETURNING id::text, created_at""",
-                (dim, key.strip(), (name or "").strip() or None, answer, row, post, origin))
+                (dim, key, (name or "").strip() or None, answer, row, post, origin))
     lid, at = cur.fetchone()
-    return {"id": lid, "dim": dim, "key": key.strip(), "answer": answer, "at": at.isoformat()}
+    return {"id": lid, "dim": dim, "key": key, "answer": answer, "at": at.isoformat()}
 
 
 def taught(cur: Any) -> Dict[Tuple[str, str], Dict[str, Any]]:
@@ -342,20 +446,37 @@ def gather(cur: Any, now: datetime, facts: Mapping[str, Dict[str, Any]] = {}, ro
     rate = sum(eng.values()) / total_posts
     for sid, n in exposed.items():
         stats[("source", sid)] = (src_eng.get(sid, 0.0), int(n))
-    cur.execute("""SELECT DISTINCT m.post_id::text, m.entity_id::text, COALESCE(e.shown_name, e.name)
-                     FROM mx_mentions_now m JOIN mx_entities e ON e.id = m.entity_id
-                    WHERE m.post_id = ANY(%s::uuid[]) AND m.role IN ('subject', 'actor')""", (ids,))
+    # things: each read through the merges (a pin, else the mention's entity, then its root: 0307), so one thing is
+    # one key however many merged entities its posts name
+    cur.execute("""SELECT DISTINCT m.post_id::text, m.guide, m.n, m.entity_id::text FROM mx_mentions_now m
+                    WHERE m.post_id = ANY(%s::uuid[]) AND m.role IN ('subject', 'actor')
+                      AND m.entity_id IS NOT NULL""", (ids,))
+    got = cur.fetchall()
+    book = Roots(cur, ids)
+    named = {(pid, r) for pid, g, n, eid in got if (r := book.of(pid, g, n, eid))}
+    shown = book.shown({r for _p, r in named})
     ent_eng: Dict[str, float] = defaultdict(float)
-    for pid, eid, name in cur.fetchall():
-        ent_eng[eid] += eng[pid]
-        names[("thing", eid)] = name
+    for pid, r in named:
+        if r in shown:
+            ent_eng[r] += eng[pid]
+            names[("thing", r)] = shown[r]["name"]
     if ent_eng:
-        cur.execute(f"""SELECT m.entity_id::text, count(DISTINCT m.post_id) FROM mx_mentions_now m
+        members = book.members(ent_eng)
+        pinned = book.pinned_into(ent_eng)
+        cur.execute(f"""SELECT m.post_id::text, m.guide, m.n, m.entity_id::text FROM mx_mentions_now m
                           JOIN posts p ON p.id = m.post_id
-                         WHERE m.entity_id = ANY(%s::uuid[]) AND m.role IN ('subject', 'actor')
-                           AND {pairing.ix_date('p')} >= %s GROUP BY 1""", (sorted(ent_eng), since))
-        for eid, n in cur.fetchall():
-            stats[("thing", eid)] = (ent_eng[eid], max(int(n), 1))
+                         WHERE (m.entity_id = ANY(%s::uuid[]) OR m.post_id = ANY(%s::uuid[]))
+                           AND m.role IN ('subject', 'actor') AND {pairing.ix_date('p')} >= %s""",
+                    (sorted(members), sorted({k[0] for k in pinned}), since))
+        exposed_to: Dict[str, set] = defaultdict(set)
+        rows_got = cur.fetchall()
+        book.pin(sorted({r[0] for r in rows_got} - set(ids)))
+        for pid, g, n, eid in rows_got:
+            r = book.of(pid, g, n, eid)
+            if r in ent_eng:
+                exposed_to[r].add(pid)
+        for r, e in ent_eng.items():
+            stats[("thing", r)] = (e, max(len(exposed_to.get(r, ())), 1))
     kind_rows: Dict[str, List[float]] = defaultdict(list)
     for r in rows:
         k = (facts.get(str(r["id"])) or {}).get("kind")
@@ -366,16 +487,23 @@ def gather(cur: Any, now: datetime, facts: Mapping[str, Dict[str, Any]] = {}, ro
     for k, vals in kind_rows.items():
         # a kind's share over the ranked rows (a row engaged when one of its posts is), on the rows' own rate
         stats[("kind", k)] = (sum(vals) * (rate / row_rate if row_rate else 0.0), len(vals))
-    cur.execute("""SELECT f.name, m.entity_id::text, COALESCE(e.shown_name, e.name), count(DISTINCT i.post_id)
+    cur.execute("""SELECT DISTINCT f.name, i.post_id::text, m.guide, m.n, m.entity_id::text
                      FROM mx_track_items i JOIN mx_tracks t ON t.folder_id = i.track_id JOIN folders f ON f.id = t.folder_id
                      JOIN mx_mentions_now m ON m.post_id = i.post_id AND m.role = 'subject'
-                     JOIN mx_entities e ON e.id = m.entity_id
-                    WHERE i.verdict GROUP BY 1, 2, 3 HAVING count(DISTINCT i.post_id) >= %s
-                    ORDER BY 4 DESC""", (TRACK_MIN,))
+                    WHERE i.verdict AND m.entity_id IS NOT NULL""")
+    track_rows = cur.fetchall()
+    book.pin(sorted({r[1] for r in track_rows}))
+    in_track: Dict[Tuple[str, str], set] = defaultdict(set)
+    for track, pid, g, n, eid in track_rows:
+        r = book.of(pid, g, n, eid)
+        if r:
+            in_track[(track, r)].add(pid)
+    shown = book.shown({r for _t, r in in_track})
     tracks: Dict[str, str] = {}
-    for track, eid, name, _n in cur.fetchall():
-        tracks.setdefault(eid, track)
-        names[("thing", eid)] = name
+    for (track, r), ps in sorted(in_track.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        if len(ps) >= TRACK_MIN and r in shown:
+            tracks.setdefault(r, track)
+            names[("thing", r)] = shown[r]["name"]
     return stats, rate, tracks, names
 
 
@@ -404,18 +532,34 @@ class Weight:
 
 def weights(cur: Any, keys: Iterable[Tuple[str, str]]) -> Dict[Tuple[str, str], Weight]:
     """{(dim, key): its Weight} for these keys: the newest tap when there is one (none: weight 0), else the learned
-    weight. Two small queries: the taps (a few hundred rows at most) and the learned weights of these keys."""
+    weight. Two small queries: the taps (a few hundred rows at most) and the learned weights of these keys. A thing's
+    taps and learned weight kept on an entity since merged count as its root's (0307): the newest tap of any of them,
+    the root's own learned weight before a merged one's."""
     keys = sorted(set(keys))
     out: Dict[Tuple[str, str], Weight] = {}
-    if keys:
+    book = Roots(cur)
+    members = book.members(k for d, k in keys if d == "thing")
+    asked = sorted(set(keys) | {("thing", m) for m in members})
+    if asked:
         cur.execute("""SELECT dim, key, weight, name, why FROM mx_interest_weights
                         WHERE (dim, key) IN (SELECT * FROM unnest(%s::text[], %s::text[]))""",
-                    ([d for d, _ in keys], [k for _, k in keys]))
+                    ([d for d, _ in asked], [k for _, k in asked]))
         for d, k, w, n, why in cur.fetchall():
-            out[(d, k)] = Weight(float(w), "learned", name=n, why=why or {})
-    for (d, k), t in taught(cur).items():
-        value = 0.0 if t["answer"] == "none" else (SEED if t["origin"] == "seed" else LABEL[d]) * (1 if t["answer"] == "more" else -1)
-        out[(d, k)] = Weight(value, t["origin"], answer=t["answer"], name=t["name"])
+            to = book.root(k) if d == "thing" else k
+            if (d, to) not in out or to == k:
+                out[(d, to)] = Weight(float(w), "learned", name=n, why=why or {})
+    cur.execute("""SELECT DISTINCT ON (dim, key) dim, key, answer, name, origin, created_at FROM mx_interests
+                    ORDER BY dim, key, created_at DESC, id""")
+    newest: Dict[Tuple[str, str], Tuple[Any, str, Optional[str], str]] = {}
+    for d, k, a, n, o, at in cur.fetchall():
+        key = (d, book.root(k) if d == "thing" else k)
+        if key not in newest or at > newest[key][0]:
+            newest[key] = (at, a, n, o)
+    for (d, k), (_at, a, n, o) in newest.items():
+        if a == "undo":
+            continue
+        value = 0.0 if a == "none" else (SEED if o == "seed" else LABEL[d]) * (1 if a == "more" else -1)
+        out[(d, k)] = Weight(value, o, answer=a, name=n)
     return out
 
 
@@ -522,7 +666,9 @@ def score(ws: Mapping[Tuple[str, str], Weight], facts: Optional[Dict[str, Any]],
         words = _words(g["dim"], g["w"], g["amount"], g["name"], (f.get("kind") or {}).get("words", ""))
         out.append({"dim": g["dim"], "key": g["key"], "name": g["name"], "amount": g["amount"], "words": words,
                     "by": g["w"].by, "beaten": bool(g.get("beaten"))})
-    top = next((r for r in out if not r["beaten"]), None)
+    # the why names what moved the row the way it went: a raised row its largest raise, a lowered one its largest
+    # lowering (0307: 71 rows said "raised" when lowered)
+    top = next((r for r in out if not r["beaten"] and (r["amount"] > 0) == (p > 0)), None)
     return {"p": round(p, 4), "factor": round(math.exp(SCALE * p), 4),
             "why": top["words"] if top and abs(p) >= SHOWN else None, "reasons": out}
 
@@ -564,6 +710,8 @@ def source_names(cur: Any, ids: Iterable[str]) -> Dict[str, str]:
 def for_items(cur: Any, rows: Mapping[str, Tuple[Optional[Dict[str, Any]], Optional[Tuple[str, str]]]]
               ) -> Dict[str, Dict[str, Any]]:
     """In the API: {row: {p, factor, why, reasons, teach}} for {row: (its kept facts, (lead source id, name))}."""
+    read = rooted(cur, [facts for facts, _src in rows.values()])   # facts kept before a merge: one thing a root
+    rows = {rid: (read(facts), src) for rid, (facts, src) in rows.items()}
     keys = [k for facts, src in rows.values() for k in keys_of(facts)] + [("source", s[0]) for _f, s in rows.values() if s]
     ws = weights(cur, keys)
     names = source_names(cur, [k for d, k in keys if d == "source" and (d, k) in ws]
