@@ -359,7 +359,10 @@ class _Scout(_Api):
         rows = list({t: u for t, u, _ in got}.items())
         # a verdict names its post (validate.track_verdict_error): the why cites the question's title
         titles = {t: next((ln[7:] for ln in (q or "").splitlines() if ln.startswith("Title: ")), "") for t, _, q in got}
-        status, body = self.answer(*[(t, dict(verdict(fits(u)), why=f"About {titles[t]}.")) for t, u in rows])
+        # ... and the track it judged, its question's own (track-v4: 0302)
+        names = {t: (validate.header_part(q, "TRACK: ") or "").strip() for t, _, q in got}
+        status, body = self.answer(*[(t, dict(verdict(fits(u)), why=f"About {titles[t]}.", track=names[t]))
+                                     for t, u in rows])
         self.assertEqual(status, 200, body)
         self.assertEqual(body["valid"], len(rows), body)
 

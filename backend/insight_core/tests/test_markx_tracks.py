@@ -35,11 +35,13 @@ def b64(v):
 
 
 FROM_TRACK = "<the first words of the question's Belongs:>"   # _Tracks.answer copies them in
+ITS_TRACK = "<the name on the question's TRACK: line>"         # ... and this one (with_track)
 
 
 def verdict(inside=True, conf=0.9, sub="storage and organisers", why="Acme's Widget release: a wall storage system to print, modular, cheap."):
-    """A track-v3 answer whose stated fit agrees with `in`."""
-    return {"id": "x", "subject": "the post's subject", "fits": inside, "matches": FROM_TRACK if inside else None,
+    """A track-v4 answer whose stated fit agrees with `in` (track-v3's, with the track it judged: 0302)."""
+    return {"id": "x", "track": ITS_TRACK, "subject": "the post's subject", "fits": inside,
+            "matches": FROM_TRACK if inside else None,
             "excluded": None, "in": inside, "confidence": conf, "subtopic": sub if inside else None, "why": why}
 
 
@@ -51,11 +53,18 @@ def with_matches(answer, input):
     return {**answer, "matches": " ".join(part.split()[:3])}
 
 
+def with_track(answer, input):
+    """`answer` with ITS_TRACK replaced by its own question's track name (`TRACK:`), as track-v4 asks (0302)."""
+    if not isinstance(answer, dict) or answer.get("track") != ITS_TRACK:
+        return answer
+    return {**answer, "track": (validate.header_part(input, "TRACK: ") or "a track").strip()}
+
+
 class Pure(unittest.TestCase):
     def test_the_kinds_and_their_guides(self):
-        self.assertEqual((schemas.KINDS["track"].guide, schemas.KINDS["track"].subject), ("track-v3", "post_track"))
+        self.assertEqual((schemas.KINDS["track"].guide, schemas.KINDS["track"].subject), ("track-v4", "post_track"))
         self.assertEqual((schemas.KINDS["subtopics"].guide, schemas.KINDS["subtopics"].subject), ("subtopics-v2", "track"))
-        self.assertIn("fits", schemas.guide_body("track-v3"))
+        self.assertIn("fits", schemas.guide_body("track-v4"))
         for k in ("track", "subtopics"):
             self.assertIn(k, tasks.PLANNERS)
 
@@ -148,13 +157,14 @@ class _Tracks(_Api):
         return {p: (o, v, t) for p, o, v, t in self.cur.fetchall()}
 
     def answer(self, *rows, **kw):
-        """A verdict() answer's `matches` quotes its own question (with_matches)."""
+        """A verdict() answer's `matches` quotes its own question (with_matches) and its `track` names it
+        (with_track)."""
         filled = []
         for t, a in rows:
-            if isinstance(a, dict) and a.get("matches") == FROM_TRACK:
+            if isinstance(a, dict) and (a.get("matches") == FROM_TRACK or a.get("track") == ITS_TRACK):
                 self.cur.execute("SELECT input FROM mx_tasks WHERE id = %s", (str(t),))
                 got = self.cur.fetchone()
-                a = with_matches(a, got[0] if got else "")
+                a = with_track(with_matches(a, got[0] if got else ""), got[0] if got else "")
             filled.append((t, a))
         return super().answer(*filled, **kw)
 

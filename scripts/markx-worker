@@ -703,12 +703,15 @@ def shares(total, n):
 
 def split_calls(tasks, n):
     """Tasks in calls of at most n, in order, never two of the same post (a long post's windows) in one call:
-    windows asked together answer from each other (0176)."""
+    windows asked together answer from each other (0176). A call holds tasks of one group only (the server's
+    "group": a track's questions, each with its own TRACK header; mixed, Haiku judged posts against another track's
+    description, 0302); a task without one (an older server) is in the None group."""
     calls = []
     for t in tasks:
-        post = t.get("post")
+        post, group = t.get("post"), t.get("group")
         for c in calls:
-            if len(c) < n and (post is None or all(x.get("post") != post for x in c)):
+            if (len(c) < n and c[0].get("group") == group
+                    and (post is None or all(x.get("post") != post for x in c))):
                 c.append(t)
                 break
         else:

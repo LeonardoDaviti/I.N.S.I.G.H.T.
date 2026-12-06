@@ -21,7 +21,8 @@ Q = HEAD + validate.POST_MARK + ("Platform: rss | Source: Example Blog\nTitle: A
 
 
 def answer(**kw):
-    a = {"id": "x", "subject": "a Django linter", "fits": False, "matches": None, "excluded": None, "in": False,
+    a = {"id": "x", "track": "Cool 3D Projects", "subject": "a Django linter", "fits": False, "matches": None,
+         "excluded": None, "in": False,
          "confidence": 0.85, "subtopic": None, "why": "A Django linter for slow queries; software, not a print."}
     return {**a, **kw}
 
@@ -31,11 +32,14 @@ class Fit(unittest.TestCase):
         return validate.check("track", a, Q, guide)[1]
 
     def test_the_guides_and_their_schema(self):
-        self.assertEqual(schemas.KINDS["track"].guide, "track-v3")
-        self.assertEqual(tracks.CHECK_GUIDE, "track-check-v2")
-        for g in ("track-v3", "track-check-v2"):
+        self.assertEqual(schemas.KINDS["track"].guide, "track-v4")   # 0302: track-v3 naming its track
+        self.assertEqual(tracks.CHECK_GUIDE, "track-check-v3")
+        for g in ("track-v3", "track-check-v2"):                     # their open questions still answered
             self.assertIn("the verdict follows", schemas.guide_body(g))
             self.assertIs(schemas.schema_for("track", g), schemas.TRACK_SCHEMA_V3)
+        for g in ("track-v4", "track-check-v3"):
+            self.assertIn("the verdict follows", schemas.guide_body(g))
+            self.assertIs(schemas.schema_for("track", g), schemas.TRACK_SCHEMA_V4)
         self.assertIs(schemas.schema_for("track", "track-v2"), schemas.TRACK_SCHEMA)   # its open questions still answered
 
     def test_an_out_that_says_it_does_not_fit_is_a_verdict(self):

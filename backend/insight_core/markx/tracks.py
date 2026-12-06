@@ -53,7 +53,18 @@ MAX_UUID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 HISTORY_PRIORITY = 1000        # history tasks come after the new posts' (priority = this + age in days)
 REASK_DAYS = 90                # a guide change re-asks the verdicts of posts this recent ...
 REASK_PER_DAY = 300            # ... at most this many a track a day (the re-ask's tasks: HISTORY_PRIORITY + age)
-CHECK_GUIDE = "track-check-v2"   # the blind check of a passive `in` (the `track` kind's second guide)
+CHECK_GUIDE = "track-check-v3"   # the blind check of a passive `in` (the `track` kind's second guide)
+CHECK_GUIDES = ("track-check-v1", "track-check-v2", CHECK_GUIDE)   # every check guide: an older one's open questions
+                                                                    # are still answered, and filled as checks
+# 0302: the outs a call of several tracks' questions may have judged against another track, asked again under the
+# guides that name their track (track-v4, track-check-v3) by the data repair reask_track_outs (`reask_outs`)
+REASK_OUTS_SINCE = datetime(2026, 11, 23, tzinfo=timezone.utc)   # when posts began to be asked for every track at once
+REASK_OUTS_MAX = 20000         # questions a run of the repair adds at most (a second run takes the rest)
+# The repair's tasks are ranked REPAIR_PRIORITY + their post's age (at most REPAIR_BAND - 1 days): after new posts'
+# questions, before the history pass (HISTORY_PRIORITY). The planners' open-task caps (TASKS_PER_RUN, CHECK_OPEN)
+# leave that band out, so a repair of thousands never stops new posts being asked, and is not held to their cap.
+REPAIR_PRIORITY = 500
+REPAIR_BAND = 500
 EXAMPLE_SUBJECT = "post_track"   # a ✓ example asked against the description alone (`plan_examples`); no
                                  # mx_track_items row names it (its input tells it apart)
 EXAMPLES_ASKED = 20            # ... the newest this many ✓ examples (the page's)
@@ -493,9 +504,13 @@ def _ask(cur: Cursor, track: Dict[str, Any], head: str, p: tasks.Post, *, origin
 
 def open_tasks(cur: Cursor) -> int:
     # a scout's test-read items (subject 'scout_item') have their own budget, never this cap's
-    cur.execute("SELECT count(*) FROM mx_tasks WHERE kind = %s AND status IN ('open', 'leased') AND subject_kind = 'post_track'",
-                (KIND,))
+    cur.execute(f"""SELECT count(*) FROM mx_tasks WHERE kind = %s AND status IN ('open', 'leased')
+                        AND subject_kind = 'post_track' AND {_NOT_REPAIR}""", (KIND,))
     return cur.fetchone()[0]
+
+
+# a planner's cap counts its own tasks, never the repair's (REPAIR_PRIORITY's band)
+_NOT_REPAIR = f"NOT (priority >= {REPAIR_PRIORITY} AND priority < {REPAIR_PRIORITY + REPAIR_BAND})"
 
 
 def _active_rows(cur: Cursor, track: Dict[str, Any], *, days: Optional[int], limit: int, now: datetime):
@@ -630,6 +645,106 @@ def _reask(cur: Cursor, t: Dict[str, Any], head: str, skip: set, *, budget: int,
     return n
 
 
+def _repair_priority(at: Optional[datetime], now: datetime) -> int:
+    return REPAIR_PRIORITY + min(_age(at, now), REPAIR_BAND - 1)
+
+
+# the rows the repair asks again: the current description's, of a judged track (a rest sub-track asks nothing), not
+# labelled by the owner (the label decides), newest answer first
+_REASK_OUTS_FROM = """FROM mx_track_items i
+                      JOIN mx_tracks t ON t.folder_id = i.track_id AND t.version = i.version AND NOT COALESCE(t.rest, false)
+                       AND t.description IS NOT NULL AND btrim(t.description) <> ''
+                      JOIN posts p ON p.id = i.post_id"""
+_NOT_LABELLED = """NOT EXISTS (SELECT 1 FROM mx_labels l WHERE l.item_kind = %(k)s AND l.labeller = 'owner'
+                                  AND l.b = i.track_id AND l.a = i.post_id)"""
+
+
+def reask_outs(cur: Cursor, *, since: datetime = REASK_OUTS_SINCE, limit: int = REASK_OUTS_MAX,
+               now: Optional[datetime] = None) -> Dict[str, Any]:
+    """0302 (the data repair reask_track_outs): every `out` answered since `since`, of every track, asked again under
+    the guides that name their track: the judge's under KINDS["track"].guide (track-v4), the blind check's under
+    CHECK_GUIDE (track-check-v3). Outs only, newest first, at most `limit` in all (judge outs first); `_reask`'s order
+    (ins first) and its cap a track a day do not apply, and neither do the planners' open-task caps (REPAIR_PRIORITY).
+
+    Nothing is deleted and no verdict is cleared: a judge row's task becomes the new one (the old goes to
+    `asked_before`) and its old verdict stays until the new task's first valid answer (`_fill`); a check row's
+    check_task_id becomes the new one and its old check stays until the new task settles (`_fill_check`). A row
+    already asked under the new guide is not asked again, so a second run takes only what the first left. A question
+    already answered under the new guide gives its answer at once. {judge, checks, added, held, sample}."""
+    now = now or datetime.now(timezone.utc)
+    schemas.ensure_guides(cur)
+    guide = schemas.KINDS[KIND].guide
+    cur.execute(f"""SELECT i.track_id::text, i.post_id::text, {_date()}, i.task_id, i.why
+                      {_REASK_OUTS_FROM} JOIN mx_tasks k ON k.id = i.task_id
+                     WHERE i.verdict = false AND i.answered_at >= %(since)s AND k.kind = %(kind)s AND k.guide <> %(g)s
+                       AND {_NOT_LABELLED}
+                     ORDER BY i.answered_at DESC, i.post_id LIMIT %(n)s""",
+                {"since": since, "kind": KIND, "g": guide, "k": ITEM_KIND, "n": max(0, limit)})
+    judged = cur.fetchall()
+    cur.execute(f"""SELECT i.track_id::text, i.post_id::text, {_date()}, i.check_task_id, i.check_why
+                      {_REASK_OUTS_FROM} JOIN mx_tasks ck ON ck.id = i.check_task_id
+                     WHERE i.verdict AND i.check_in = false AND i.checked_at >= %(since)s AND ck.guide <> %(g)s
+                       AND p.source_id NOT IN (SELECT source_id FROM source_folders WHERE folder_id = i.track_id)
+                       AND {_NOT_LABELLED}
+                     ORDER BY i.checked_at DESC, i.post_id LIMIT %(n)s""",
+                {"since": since, "g": CHECK_GUIDE, "k": ITEM_KIND, "n": max(0, limit - len(judged))})
+    checked = cur.fetchall()
+    heads: Dict[str, Optional[Tuple[Dict[str, Any], str]]] = {}
+
+    def head_of(track_id: str) -> Optional[Tuple[Dict[str, Any], str]]:
+        if track_id not in heads:
+            t = get(cur, track_id)
+            heads[track_id] = (t, header(cur, t)) if t else None
+        return heads[track_id]
+
+    posts = tasks.load_posts(cur, sorted({r[1] for r in judged} | {r[1] for r in checked}))
+    out: Dict[str, Any] = {"judge": 0, "checks": 0, "added": 0, "held": 0, "sample": []}
+    ids: List[Any] = []
+    for track_id, pid, at, old, why in judged:
+        th, p = head_of(track_id), posts.get(pid)
+        if th is None or p is None:
+            continue
+        t, head = th
+        task_id, new = repo.add_task(cur, kind=KIND, guide=guide, subject_kind="post_track", input=track_input(head, p),
+                                     a=p.id, b=track_id, priority=_repair_priority(at, now))
+        cur.execute("""UPDATE mx_track_items
+                          SET task_id = %s, asked_before = array_append(COALESCE(asked_before, '{}'), %s), reasked_at = %s
+                        WHERE track_id = %s AND post_id = %s AND version = %s""",
+                    (task_id, old, now, track_id, pid, t["version"]))
+        out["judge"] += 1
+        out["added"] += new
+        ids.append(task_id)
+        if len(out["sample"]) < 10:
+            out["sample"].append({"track_id": track_id, "post_id": pid, "kind": "judge", "why": why})
+        if not new:
+            got = _answered_verdict(cur, task_id)
+            if got:
+                _fill(cur, "track_id = %s AND post_id = %s AND version = %s", (track_id, pid, t["version"]),
+                      got[0], got[1])
+    for track_id, pid, at, _old, why in checked:
+        th, p = head_of(track_id), posts.get(pid)
+        if th is None or p is None:
+            continue
+        t, head = th
+        task_id, new = repo.add_task(cur, kind=KIND, guide=CHECK_GUIDE, subject_kind=CHECK_SUBJECT,
+                                     input=track_input(head, p), a=p.id, b=track_id, priority=_repair_priority(at, now))
+        cur.execute("UPDATE mx_track_items SET check_task_id = %s WHERE track_id = %s AND post_id = %s AND version = %s",
+                    (task_id, track_id, pid, t["version"]))
+        out["checks"] += 1
+        out["added"] += new
+        ids.append(task_id)
+        if len(out["sample"]) < 10:
+            out["sample"].append({"track_id": track_id, "post_id": pid, "kind": "check", "why": why})
+        if not new:
+            got = _answered_verdict(cur, task_id)
+            if got:
+                _fill_check(cur, task_id, got[1])
+    if ids:
+        cur.execute("SELECT count(*) FROM mx_tasks WHERE id = ANY(%s) AND hold IS NOT NULL", (ids,))
+        out["held"] = cur.fetchone()[0]
+    return out
+
+
 def _stat(acc: Dict[str, Any], phase: str, **counts: int) -> None:
     d = acc.setdefault(phase, {})
     for k, v in counts.items():
@@ -759,7 +874,7 @@ def plan(cur: Cursor, *, cap: Optional[int] = None, now: Optional[datetime] = No
 def after_answer(cur: Cursor, task: Dict[str, Any], call_id: Any, answer: Dict[str, Any]) -> None:
     """tasks.record's part: a track verdict fills its items (every post sharing the task); a sub-topics naming answer
     goes to track_subtopics."""
-    if task["kind"] == KIND and task.get("guide") == CHECK_GUIDE:   # a blind check's answer
+    if task["kind"] == KIND and task.get("guide") in CHECK_GUIDES:   # a blind check's answer
         _fill_check(cur, task["id"], answer)
     elif task["kind"] == KIND:
         _fill(cur, "task_id = %s", (task["id"],), call_id, answer)
@@ -800,8 +915,8 @@ def plan_checks(cur: Cursor, ts: Sequence[Dict[str, Any]], *, now: Optional[date
     if not checks_on():
         return 0
     now = now or datetime.now(timezone.utc)
-    cur.execute("SELECT count(*) FROM mx_tasks WHERE kind = %s AND subject_kind = %s AND status IN ('open', 'leased')",
-                (KIND, CHECK_SUBJECT))
+    cur.execute(f"""SELECT count(*) FROM mx_tasks WHERE kind = %s AND subject_kind = %s AND status IN ('open', 'leased')
+                        AND {_NOT_REPAIR}""", (KIND, CHECK_SUBJECT))
     room = CHECK_OPEN - cur.fetchone()[0]
     added = 0
     for k, t in enumerate(ts):
