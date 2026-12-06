@@ -90,6 +90,16 @@ class SettingsRoutes(unittest.TestCase):
         self.assertEqual(page["today"]["requests"], 140)
         self.assertEqual(page["pace"], {"gap_min": 3.0, "gap_max": 5.0, "budget": 300})
 
+    def test_the_hours_share_is_shown_and_a_spent_hour_is_no_pause(self):
+        # 0303: the service's hour per site reaches the page; a check in a spent hour keeps no pause
+        hour = {"allowance": 13, "actions": 9, "carry": 4, "left": 8, "next_at": 1796086800.0}
+        self.browser.scripted["stats"] = {**self.browser.scripted["stats"], "sites": {"reddit": {"hour": hour}}}
+        self.browser.statuses = [{"state": "limited", "until": 1796086800.0, "reason": "hour", "logged_in": None}]
+        status, body = call("POST", "/api/browser/reddit/check")
+        self.assertEqual((status, body["paused_until"], body["pause_reason"]), (200, None, None))
+        [row] = call("GET", "/api/browser")[1]["sites"]
+        self.assertEqual(row["hour"], hour)
+
     def test_logged_out_says_log_in_again_then_a_login_by_magic_link(self):
         self.browser.statuses = [{"state": "logged_out", "logged_in": False, "as": None}]
         self.assertFalse(call("POST", "/api/browser/reddit/check")[1]["logged_in"])

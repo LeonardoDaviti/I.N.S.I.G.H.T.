@@ -2,8 +2,8 @@
 
 A small JSON API on the compose network (no published port). Every answer carries `requests` (what the pages made)
 and `actions` (what the reader did) for this call, and `state`: ok, limited (with `until`, epoch seconds, and
-`reason`: 429, 403, challenge, budget or window), challenged, logged_out, busy (the site's login window is open: the
-reading calls never touch it), refused or error (with the exception's class and message; its traceback logged).
+`reason`: 429, 403, challenge, budget, window or hour), challenged, logged_out, busy (the site's login window is open:
+the reading calls never touch it), refused or error (with the exception's class and message; its traceback logged).
 
   GET  /health                                   -> {ok, today}
   GET  /stats                                    -> {today, sites}
@@ -57,12 +57,13 @@ _login_closer: Optional[asyncio.TimerHandle] = None
 class Call:
     """What one call cost: the reader's actions and the requests its pages made."""
 
-    def __init__(self) -> None:
+    def __init__(self, kind: Optional[str] = None) -> None:
+        self.kind = kind   # the part of the hour its actions count in (pace, 0303)
         self.actions = 0
         self.requests = 0
 
     async def act(self, site: str) -> None:
-        await pace.act(site)
+        await pace.act(site, self.kind)
         self.actions += 1
 
     def answer(self, state: str, **fields: Any) -> Dict[str, Any]:
@@ -143,10 +144,10 @@ def _days_left(cookie: Optional[Dict[str, Any]]) -> Optional[float]:
 
 
 async def do_status(body: Dict[str, Any]) -> Dict[str, Any]:
-    call = Call()
+    call = Call("listing")
     try:
         site = _site(body)
-        pace.check(site.name)
+        pace.check(site.name, kind="listing")   # the round's first action: a listing's
     except guard.Refused as exc:
         return call.answer("refused", error=str(exc), logged_in=False)
     except pace_mod.Limited as exc:
@@ -190,7 +191,7 @@ def _merge(records: List[Dict[str, Any]], seen: Dict[str, Dict[str, Any]]) -> Li
 
 
 async def do_listing(body: Dict[str, Any]) -> Dict[str, Any]:
-    call = Call()
+    call = Call("listing")
     url = str(body.get("url") or "")
     known = {str(k) for k in (body.get("known_ids") or [])}
     max_scrolls = max(0, min(MAX_SCROLLS, int(body.get("max_scrolls") or 0)))
@@ -198,7 +199,7 @@ async def do_listing(body: Dict[str, Any]) -> Dict[str, Any]:
     try:
         site = _site(body)
         _own_address(site, url)
-        pace.check(site.name, need=max_scrolls + 1)   # the whole round fits the window, or waits
+        pace.check(site.name, need=max_scrolls + 1, kind="listing")   # the round fits the window and the hour
     except guard.Refused as exc:
         pace.count("refused")
         return call.answer("refused", error=str(exc), **empty)
@@ -300,7 +301,7 @@ def _same_page(a: str, b: str) -> bool:
 
 
 async def do_thread(body: Dict[str, Any]) -> Dict[str, Any]:
-    call = Call()
+    call = Call("thread")
     url = str(body.get("url") or "")
     max_clicks = max(0, min(MAX_CLICKS, int(body.get("max_clicks") or MAX_CLICKS)))
     cap = max(1, min(500, int(body.get("cap") or 200)))
@@ -309,7 +310,7 @@ async def do_thread(body: Dict[str, Any]) -> Dict[str, Any]:
     try:
         site = _site(body)
         _own_address(site, url)
-        pace.check(site.name, need=max_clicks + 1)
+        pace.check(site.name, need=max_clicks + 1, kind="thread")   # threads read what listings leave
         if not site.thread_js:
             raise guard.Refused(f"{site.name} has no thread reader")
     except guard.Refused as exc:
@@ -403,14 +404,14 @@ SUBSCRIPTION_PAGES = 4    # pages of a subscriptions list read, at most (each an
 
 async def do_subscriptions(body: Dict[str, Any]) -> Dict[str, Any]:
     """The account's subscribed communities, read from the site's own page (never JSON), page by page."""
-    call = Call()
+    call = Call("listing")
     empty = {"names": [], "pages": 0}
     try:
         site = _site(body)
         if not site.subscriptions:
             raise guard.Refused(f"{site.name} has no subscriptions page")
         _own_address(site, site.subscriptions)
-        pace.check(site.name, need=SUBSCRIPTION_PAGES)
+        pace.check(site.name, need=SUBSCRIPTION_PAGES, kind="listing")
     except guard.Refused as exc:
         return call.answer("refused", error=str(exc), **empty)
     except pace_mod.Limited as exc:

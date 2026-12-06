@@ -86,7 +86,7 @@ def remove(*names: str) -> None:
 
 
 SVC = f"{TAG}-svc"          # the main service (pace at 3-5 s; the window off: WINDOW tests it)
-SVC_ENV = ("-e", "BROWSER_WINDOW_ACTIONS=100000")
+SVC_ENV = ("-e", "BROWSER_WINDOW_ACTIONS=100000", "-e", "BROWSER_SPREAD=0")   # the hour's share: test_pace_hours
 FAST = f"{TAG}-fast"        # pace off, for the memory runs
 BUDGET = f"{TAG}-budget"    # a budget of 3 actions a day; no login
 WINDOW = f"{TAG}-window"    # a window of 2 actions in 10 minutes (the default is 24)
@@ -103,7 +103,7 @@ def setUpModule() -> None:
     start_service(SVC, *SVC_ENV)
     start_service(FAST, "-e", "BROWSER_GAP_MIN_S=0", "-e", "BROWSER_GAP_MAX_S=0", "-e", "BROWSER_DAILY_ACTIONS=100000",
                   "-e", "BROWSER_WINDOW_ACTIONS=100000")
-    start_service(BUDGET, "-e", "BROWSER_DAILY_ACTIONS=3")
+    start_service(BUDGET, "-e", "BROWSER_DAILY_ACTIONS=3", "-e", "BROWSER_SPREAD=0")
     start_service(WINDOW, "-e", "BROWSER_WINDOW_ACTIONS=2")
 
 
@@ -172,6 +172,8 @@ class B_Pace(unittest.TestCase):
         site = call(WINDOW, "GET", "/stats")["sites"]["budgetweb"]
         self.assertEqual((site["actions_today"], site["paused_until"]), (2, None))
         self.assertEqual(call(WINDOW, "GET", "/stats")["today"]["limited"], 0)
+        # 0303: a render counts in the hour's share and is never gated by it; 300 a day is 12 or 13 an hour
+        self.assertEqual((site["hour"]["actions"], site["hour"]["allowance"]), (2, 12 + time.gmtime().tm_hour % 2))
 
     def test_a_challenge_is_told_and_pauses_the_site(self):
         got = call(SVC, "POST", "/render", {"url": "http://wallweb:8000/wall"})

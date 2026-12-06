@@ -5,7 +5,8 @@ while young, read once by Haiku for what it adds beyond the post, shown folded o
 Which threads: a post with a thread (ingestion/discussions.post_thread) that a reader opened (`want`, from the post
 page's request: one insert), or that sits in the newest News run's rows or a track while young, or is any young post
 with a Hacker News thread (owner 2026-11-29: every HN discussion by default) (`plan`, the jobs pass). When: at once
-when wanted, then FETCH_AFTER the thread began (2 h, 12 h, 48 h), then never (`next_fetch`). The
+when wanted, then FETCH_AFTER the thread began (2 h, 12 h, 48 h), then never (`next_fetch`); a Reddit thread's 12 h
+and 48 h re-reads only while its post is in News or a reader wanted it (`skip_rereads`, 0303). The
 fetching is the jobs process's (`run`, Jobs.discussions), never the API's, paced per request host (HostLimiter over
 ingestion/discussions.FLOORS) and at most PASS_THREADS threads a pass. A fetch keeps at most CAP comments
 (discussion_comments, never deleted) and the links they give (discussion_links).
@@ -232,14 +233,39 @@ def ask(cur: Cursor, post_id: str) -> Optional[str]:
     return str(tid)
 
 
-def due(cur: Cursor, now: datetime, limit: int = PASS_THREADS) -> List[Tuple[str, D.Thread, Optional[datetime]]]:
-    """The threads to fetch now, a reader's first: [(post id, thread, the post's date)]."""
+def skip_rereads(cur: Cursor, now: datetime) -> int:
+    """A browser host's thread (Reddit: the owner's session, its day's budget shared with the listings, 0303) is read
+    when wanted and at 2 h; it is read again at 12 h and 48 h only while its post is in the newest News run's rows or
+    a reader wanted it. Any other due re-read moves to the next FETCH_AFTER point (else ends), so a post that joins
+    News later is still read then. Hacker News, Lobsters and forums are public reads: never skipped. Returns the
+    threads moved."""
+    from insight_core.markx import news
+    hosts = [h.key for h in D.HOSTS.values() if h.browser]
+    run = news.last_written(cur)
+    cur.execute("""SELECT d.post_id::text, d.created_at FROM discussion_threads d
+                    WHERE d.host = ANY(%s) AND d.fetches > 0 AND d.next_at IS NOT NULL AND d.next_at <= %s
+                      AND d.created_at <= %s AND d.wanted_by IS DISTINCT FROM 'reader'
+                      AND NOT EXISTS (SELECT 1 FROM mx_news n CROSS JOIN LATERAL jsonb_array_elements(n.posts) e
+                                       WHERE n.run_id = %s AND e->>'post_id' = d.post_id::text)""",
+                (hosts, now, now - FETCH_AFTER[1], run))
+    rows = cur.fetchall()
+    for pid, created in rows:
+        cur.execute("UPDATE discussion_threads SET next_at = %s WHERE post_id = %s", (next_fetch(created, now), pid))
+    return len(rows)
+
+
+def due(cur: Cursor, now: datetime, limit: int = PASS_THREADS
+        ) -> List[Tuple[str, D.Thread, Optional[datetime], Optional[int]]]:
+    """The threads to fetch now, a reader's first: [(post id, thread, the post's date, its comment count: the last
+    fetch's total or the post's own count (a Reddit listing's), the larger; else None)]."""
     from insight_core.markx import pairing
-    cur.execute(f"""SELECT d.post_id::text, d.host, d.thread_id, d.url, {pairing.ordinary_date('p')}
+    cur.execute(f"""SELECT d.post_id::text, d.host, d.thread_id, d.url, {pairing.ordinary_date('p')},
+                           GREATEST(d.total, CASE WHEN p.metadata->'reddit'->>'comments' ~ '^[0-9]+$'
+                                                  THEN (p.metadata->'reddit'->>'comments')::int END)
                       FROM discussion_threads d JOIN posts p ON p.id = d.post_id
                      WHERE d.next_at IS NOT NULL AND d.next_at <= %s
                      ORDER BY (d.wanted_by = 'reader' AND d.fetches = 0) DESC, d.next_at LIMIT %s""", (now, limit))
-    return [(pid, D.Thread(host, tid, url), at) for pid, host, tid, url, at in cur.fetchall()]
+    return [(pid, D.Thread(host, tid, url), at, n) for pid, host, tid, url, at, n in cur.fetchall()]
 
 
 async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: Any = None) -> Dict[str, Any]:
@@ -248,8 +274,10 @@ async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: An
     from urllib.parse import urlsplit
     with database.transaction(db_url) as cur:
         planned = plan(cur, now)
+        skipped = skip_rereads(cur, now)
         todo = due(cur, now)
-    out: Dict[str, Any] = {"planned": planned, "fetched": 0, "failed": 0, "requests": 0, "asked": 0, "bytes": 0}
+    out: Dict[str, Any] = {"planned": planned, "fetched": 0, "failed": 0, "requests": 0, "asked": 0, "bytes": 0,
+                           "rereads_skipped": skipped}
 
     async def get(url: str, text: bool = False, thread: bool = False) -> Any:
         host = urlsplit(url).hostname or ""
@@ -257,7 +285,7 @@ async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: An
             if browser is None:
                 raise HttpError("Reddit threads need the browser service")
             out["requests"] += 1
-            answer = await browser.thread("reddit", url, D.THREAD_CLICKS, D.CAP, D.TOP_LEVEL)
+            answer = await browser.thread("reddit", url, D.thread_clicks(current["comments"]), D.CAP, D.TOP_LEVEL)
             browser.raise_for(answer, url)
             if answer.get("state") != "ok":
                 raise HttpError(f"Reddit's browser session: {answer.get('state')}")
@@ -274,7 +302,9 @@ async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: An
             return got
 
     from insight_core.ingestion.browser import BrowserBusy, BrowserLimited
-    for pid, t, at in todo:
+    current: Dict[str, Any] = {"comments": None}   # the thread being read: its comment count sizes a browser read
+    for pid, t, at, comments in todo:
+        current["comments"] = comments
         try:
             parsed = await D.read(t, get)
         except BrowserBusy:   # the owner is logging in: the thread stays due, nothing failed
@@ -423,5 +453,5 @@ def counts(cur: Cursor, post_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-__all__ = ["ask", "ask_due", "counts", "discussion_input", "kept", "next_fetch", "plan", "run", "store", "view",
-           "want"]
+__all__ = ["ask", "ask_due", "counts", "discussion_input", "kept", "next_fetch", "plan", "run", "skip_rereads", "store",
+           "view", "want"]

@@ -1,8 +1,9 @@
 """The settings page's browser sessions (0293 slice 3): each session site's state, logging in and out, and the pace.
 
 - `view`: {sites [{site, label, logged_in, account, checked_at, cookie_days_left, last_error, paused_until,
-  pause_reason, login {open, until, vnc}}], pace {gap_min, gap_max, budget}, today {counters}}; the service's pace and
-  counters when it answers (`service_error` when not).
+  pause_reason, login {open, until, vnc}, hour}], pace {gap_min, gap_max, budget}, today {counters}}; the service's
+  pace, counters and each site's hour (0303: {allowance, actions, carry, left, next_at}) when it answers
+  (`service_error` when not).
 - `login_start`: the service opens the site's login page in its window and its noVNC; INSIGHT keeps one random token
   for the window (browser_sessions.login_token, LOGIN_WINDOW long) that its proxy answers to: the window is reachable
   only through the API (no published port), only while logging in, only with the token.
@@ -101,7 +102,10 @@ class BrowserSessions:
                                "today": None, "service_error": None, "feed": self.feed_source()}
         try:
             out["pace"] = {k: v for k, v in (await browser.pace()).items() if k != "state"}
-            out["today"] = (await browser.stats()).get("today")
+            stats = await browser.stats()
+            out["today"] = stats.get("today")
+            for row in out["sites"]:   # the hour's share (0303): {allowance, actions, carry, left, next_at}
+                row["hour"] = ((stats.get("sites") or {}).get(row["site"]) or {}).get("hour")
         except Exception as exc:  # noqa: BLE001 - the page shows what INSIGHT keeps
             out["service_error"] = f"The browser service did not answer: {type(exc).__name__}"
         return out
@@ -117,7 +121,9 @@ class BrowserSessions:
         answer = await self.browser.session_status(site)
         now = self.now()
         before = self.repo.get(site)
-        if answer.get("state") == "limited":
+        if answer.get("state") == "limited" and answer.get("reason") in ("window", "hour"):
+            pass   # the pace's own rest (0303): no pause to keep, the session is as it was
+        elif answer.get("state") == "limited":
             self.repo.record(site, paused_until=datetime.fromtimestamp(float(answer.get("until") or 0), timezone.utc),
                              pause_reason=str(answer.get("reason") or "limited"))
         elif answer.get("state") in ("ok", "logged_out"):

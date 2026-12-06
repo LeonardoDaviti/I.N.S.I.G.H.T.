@@ -55,6 +55,21 @@ FLUXBB = Host("FluxBB", "fluxbb", {}, forum=True, text=True)
 REDDIT = Host("Reddit", "reddit", {}, browser=True)
 HOSTS: Dict[str, Host] = {h.key: h for h in (HN, LOBSTERS, DISCOURSE, FLARUM, FLUXBB, REDDIT)}
 THREAD_CLICKS = 20        # a Reddit thread read's clicks, at most (lab: 226 of 388 comments in 19 clicks)
+# A thread read's clicks sized by its post's comment count (0303), so the browser's hour reserves what it will spend.
+# Lab (plan/research/browser-lab, 2026-11-29/30): a 75-comment thread gave 74 with no click; the top-level-first rule
+# took a 388-comment thread to 200 in 10 clicks, from a first page of ~100: ~10 comments a click.
+THREAD_FIRST_PAGE = 75    # comments the opened page shows before any click
+THREAD_PER_CLICK = 10     # comments a loader's click adds
+THREAD_GROWTH = 1.25      # the thread may have grown since its count was seen
+
+
+def thread_clicks(comments: Optional[int]) -> int:
+    """The clicks a Reddit thread read asks for: enough for its comments (grown a quarter, at most CAP) beyond the
+    first page, at least 1, at most THREAD_CLICKS; THREAD_CLICKS when the count is unknown."""
+    if comments is None or comments < 0:
+        return THREAD_CLICKS
+    wanted = min(comments * THREAD_GROWTH, CAP) - THREAD_FIRST_PAGE
+    return max(1, min(THREAD_CLICKS, -int(-wanted // THREAD_PER_CLICK)))
 FLOORS: Dict[str, float] = {k: v for h in HOSTS.values() for k, v in h.floors.items()}
 FORUM_FLOOR = 10.0        # seconds between request starts to a forum's site (a host FLOORS does not name): a FluxBB
                           # forum answered 429 after 11 requests 2 s apart and again after 7 more 5 s apart (2026-11-24);

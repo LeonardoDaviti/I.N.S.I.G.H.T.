@@ -609,6 +609,11 @@ export interface BrowserSessionRow {
   login: { open: boolean; until: string | null; vnc: string | null };
   /** After a pasted link: what the site's page showed (its title and address path). */
   opened?: { title: string | null; path: string | null; logged_in: boolean };
+  /** The day's budget spread over its hours (0303): this hour's share, its actions, what is left (epoch next_at). */
+  hour?: {
+    allowance: number; actions: number; carry: number; left: number; next_at: number;
+    listings_left?: number; threads_left?: number;
+  } | null;
 }
 
 export interface BrowserPace {

@@ -40,7 +40,8 @@ class BrowserBusy(Exception):
 
 
 class BrowserLimited(HttpError):
-    """The service will not act on the site until `until` (epoch seconds): `reason` 429, 403, challenge or budget.
+    """The service will not act on the site until `until` (epoch seconds): `reason` 429, 403, challenge, budget,
+    window or hour.
     A limiting HttpError (status 429, retry_after the seconds left)."""
 
     def __init__(self, message: str, *, until: float, reason: str, now: float) -> None:

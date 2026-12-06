@@ -15,6 +15,16 @@ export function sessionLine(row: BrowserSessionRow): string {
   return `${row.label}: ${who}${days}`;
 }
 
+/** "This hour: 9 actions, 8 left" / "This hour's share is read: next from 14:00" (0303: the day's budget is spread
+ *  over its hours, so the site is read all day instead of until the budget runs out in the morning). */
+export function hourLine(row: BrowserSessionRow): string | null {
+  const hour = row.hour;
+  if (!hour) return null;
+  if (hour.left > 0) return `This hour: ${hour.actions} actions, ${hour.left} left · the day is read hour by hour`;
+  const next = new Date(hour.next_at * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  return `This hour's share is read: next from ${next} · the day is read hour by hour`;
+}
+
 function when(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
@@ -24,7 +34,7 @@ function SiteRow({ row }: { row: BrowserSessionRow }) {
   const queryClient = useQueryClient();
   const [address, setAddress] = useState('');
   const keep = (next: BrowserSessionRow) => queryClient.setQueryData<BrowserSessionsView>([...BROWSER_KEY], (current) => (
-    current ? { ...current, sites: current.sites.map((s) => (s.site === next.site ? next : s)) } : current
+    current ? { ...current, sites: current.sites.map((s) => (s.site === next.site ? { ...next, hour: next.hour ?? s.hour } : s)) } : current
   ));
   const act = useMutation({
     mutationFn: (action: 'check' | 'login/start' | 'login/end' | 'logout') => api.browserSessionAction(row.site, action),
@@ -49,6 +59,9 @@ function SiteRow({ row }: { row: BrowserSessionRow }) {
             <span className="block text-[0.75rem] text-fg-2">
               Paused until {when(row.paused_until)}{row.pause_reason ? ` (${row.pause_reason})` : ''}
             </span>
+          ) : null}
+          {row.logged_in && !row.paused_until && hourLine(row) ? (
+            <span className="block text-[0.75rem] text-fg-2">{hourLine(row)}</span>
           ) : null}
         </span>
         <span className="shrink-0 pt-0.5">
@@ -137,7 +150,7 @@ function PaceForm({ pace }: { pace: BrowserPace }) {
   });
   return (
     <form className="mt-3 flex flex-wrap items-end gap-3 pl-1" aria-label="Pace" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-      <Field label="Actions a day, per site" htmlFor="browser-budget" hint="At most 2,000.">
+      <Field label="Actions a day, per site" htmlFor="browser-budget" hint="Spread evenly over the hours of the day. At most 2,000.">
         <Input id="browser-budget" inputMode="numeric" value={budget} onChange={(e) => setBudget(e.target.value)} className="w-28" />
       </Field>
       <Field label="Seconds between actions" htmlFor="browser-gap-min" hint="Never under 3.">

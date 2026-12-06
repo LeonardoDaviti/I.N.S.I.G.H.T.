@@ -133,8 +133,8 @@ does, at a reader's pace.
 - Start-up clears stale locks so that all three restart cases work: Chromium's profile lock left by a killed
   container, and the virtual display's lock left inside a stopped container (both broke a start in the lab).
 - **The service owns the pace**, because only it sees every request a page makes: action spacing (3–5 s, jittered),
-  the per-site daily action budget (start 300 actions), the stop-and-pause rule on the first 429, 403 or challenge
-  (≥ 1 h, doubling), and request counting per round.
+  the per-site daily action budget (start 300 actions; spread over the day's hours, listings first: 0303), the
+  stop-and-pause rule on the first 429, 403 or challenge (≥ 1 h, doubling), and request counting per round.
 - Site extractors are plain scripts run inside the page, one per site (Reddit first), reusable later by the browser
   extension of 0262. Reddit listing records come from each post element's attributes and its text-body element's HTML;
   thread records from each comment element's attributes and its comment-body element.
