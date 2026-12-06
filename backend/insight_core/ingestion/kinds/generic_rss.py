@@ -25,6 +25,7 @@ from insight_core.db.repo_posts import BACKLOG_KEY
 from insight_core.ingestion.kinds.base import (
     ArchivePage,
     BaseKind,
+    EmptyFetch,
     Inspection,
     PolitenessProfile,
     SKIP_NO_POST,
@@ -34,8 +35,11 @@ from insight_core.ingestion.kinds.base import (
     FetchedPosts,
     Source,
     checked_fetch,
+    redirected_single,
+    refused_feed,
     resume_counts,
     skipped_counts,
+    unnamed,
 )
 from insight_core.utils.addresses import host_of, publication_of
 from insight_core.utils.json_safe import iso
@@ -141,18 +145,26 @@ class GenericRssKind(BaseKind):
         posts: List[Dict[str, Any]] = []
         failure: Optional[str] = None
         warning: Optional[str] = None
+        landed: Optional[str] = None     # where the feed answered from after redirects (known through memory)
         try:
             if memory is None:
                 feed_text, _ = await self.http.get_text(url)
             else:
                 answer = await memory.get(self.http, url)
                 feed_text = None if answer.not_modified else answer.text
+                landed = answer.url
         except HttpError as exc:
             # an address another way also reads (feed_alternates: hnrss.org from Hacker News' search), read so
             instead = await feed_alternates.read_instead(self.http, url, exc)
             if instead is None:
                 raise
             feed_text, warning = instead.text, instead.line
+        items = 0 if feed_text is None else parsing.feed_items(feed_text)
+        refused = refused_feed(url, landed, items, source.get("post_count"))
+        if refused:
+            # the site's stand-in for this reader: nothing of it is stored, its title names nothing, the fetch is an
+            # error saying so (health shows it, backoff applies, the source keeps its name)
+            raise EmptyFetch(refused)
         if feed_text is not None:
             # a feed with items none of which were read is an error, not "empty"; items that would be stored as
             # fewer posts than they are, a failure saying so
@@ -171,7 +183,7 @@ class GenericRssKind(BaseKind):
 
             if substack.feed_signal(feed_text) == "generator" and not substack.is_platform_host(host_of(url)):
                 result.recognised = {"substack": True}   # a Substack publication on its own domain
-            if not str((source.get("settings") or {}).get("display_name") or "").strip():
+            if unnamed(source) and not redirected_single(url, landed, items):
                 result.title = parsing.feed_channel_title(feed_text)   # an unnamed source's own name
         return result
 

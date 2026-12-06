@@ -24,6 +24,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import time
@@ -33,12 +34,37 @@ import urllib.request
 import zlib
 from concurrent.futures import Executor
 from dataclasses import dataclass
+from pathlib import Path
 from datetime import datetime, timedelta
 from typing import (Any, Awaitable, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Tuple,
                     TypeVar)
 
 DEFAULT_TIMEOUT_SECONDS = 30
-DEFAULT_USER_AGENT = "INSIGHT Archive Fetcher/1.0"
+# Who is asking (0301): the app, its version and where to read about it. Sites that refuse generic readers (a bare
+# "<name> Fetcher/1.0" gets a one-entry stub feed) let a named, versioned reader with a URL through. RSS_USER_AGENT
+# still replaces it whole.
+PROJECT_URL = "https://github.com/LeonardoDaviti/I.N.S.I.G.H.T."
+_VERSION_FILE = Path(__file__).resolve().parents[2].parent / "VERSION"   # a checkout's; the image has INSIGHT_VERSION
+
+
+def app_version(env: Optional[Mapping[str, str]] = None) -> str:
+    """The running version's number ("10.67" from "Mark X v10.67 (Stealth)"): INSIGHT_VERSION (./update exports
+    VERSION into the image), else the checkout's VERSION file, else "dev"."""
+    env = os.environ if env is None else env
+    stamp = env.get("INSIGHT_VERSION") or ""
+    if not stamp:
+        with contextlib.suppress(OSError):
+            stamp = _VERSION_FILE.read_text(encoding="utf-8")
+    found = re.search(r"\d+(?:\.\d+)+", stamp)
+    return found.group(0) if found else "dev"
+
+
+def insight_user_agent(env: Optional[Mapping[str, str]] = None) -> str:
+    """INSIGHT's own User-Agent: "INSIGHT/10.67 (feed reader; +<project URL>)"."""
+    return f"INSIGHT/{app_version(env)} (feed reader; +{PROJECT_URL})"
+
+
+DEFAULT_USER_AGENT = insight_user_agent()
 READ_CHUNK = 64 * 1024    # get_start reads its body in pieces of at most this, checking its deadline
 VALIDATORS_MAX_AGE = timedelta(days=7)   # older validators are not sent: the address is read in full
 MAX_BODY_BYTES = 10 * 1024 * 1024        # a body's cap, raw and unpacked; raised only by a caller with a reason
