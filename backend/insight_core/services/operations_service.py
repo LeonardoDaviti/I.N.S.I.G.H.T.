@@ -148,9 +148,11 @@ def _credential_notice(kind: Any) -> Optional[str]:
         return None
 
 
-def _kind_reading_notice(kind: Any, source: Dict[str, Any]) -> Optional[str]:
-    """What a kind says about how this source's posts are read (Substack: paid posts as previews)."""
-    notice = getattr(kind, "reading_notice", None)
+def _kind_reading_notice(kind: Any, source: Dict[str, Any], method: str = "reading_notice") -> Optional[str]:
+    """What a kind says about how this source's posts are read (Substack: paid posts as previews); with
+    method="platform_notice", what its platform does to all its sources (0300: YouTube refusing details), which
+    Needs attention lists once per kind."""
+    notice = getattr(kind, method, None)
     if not callable(notice):
         return None
     try:
@@ -259,6 +261,7 @@ def health_row(source: Dict[str, Any], kind: Any, availability: Availability, no
         "credential_notice": _credential_notice(kind),
         "reading_notice": ". ".join(filter(None, [reading_notice(source.get("page_reads")),
                                                   _kind_reading_notice(kind, source)])) or None,
+        "platform_notice": _kind_reading_notice(kind, source, "platform_notice"),
         "watchable": bool(getattr(kind, "watches", False)),
         "watch_changes": bool(getattr(kind, "watches", False) and settings.get("watch_changes")),
         "status": status,

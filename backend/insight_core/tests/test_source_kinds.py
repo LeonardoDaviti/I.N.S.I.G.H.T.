@@ -46,7 +46,7 @@ class _StubYouTube:
     def __init__(self):
         self.calls: list[tuple] = []
 
-    def fetch_live_posts(self, handle, limit):
+    def fetch_live_posts(self, handle, limit, *, channel_id=None, stored=None):
         self.calls.append(("live", handle, limit))
         return [{"url": f"https://youtube.com/watch?v={i}"} for i in range(min(limit, 3))]
 

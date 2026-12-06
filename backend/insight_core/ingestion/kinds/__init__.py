@@ -72,7 +72,7 @@ class KindRegistry:
             RedditKind(http, sessions=BrowserSessionsRepository(db_url) if db_url else None,
                        known_ids=posts.recent_external_ids if posts else None, stored_urls=stored_urls,
                        followed_subreddits=SourcesRepository(db_url).followed_subreddits if db_url else None),
-            YouTubeKind(youtube),
+            YouTubeKind(youtube, stored=posts.stored_metadata if posts else None),   # the channel's feed (0300)
             TelegramRssKind(http),
             NitterRssKind(http, stored_articles=posts.stored_x_articles if posts else None),
             BlueskyKind(http),   # matches nothing unless INSIGHT_BLUESKY is on

@@ -1047,6 +1047,16 @@ class PostsRepository:
             cur.execute("SELECT url FROM posts WHERE url = ANY(%s)", (list(urls),))
             return {row[0] for row in cur.fetchall()}
 
+    def stored_metadata(self, urls: Sequence[str], keys: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+        """Which of these urls are stored: {url: {key: its metadata value} for each of `keys` its metadata has}."""
+        if not urls:
+            return {}
+        with db.connection(self.db_url) as conn, conn.cursor() as cur:
+            cur.execute("""SELECT url, (SELECT COALESCE(jsonb_object_agg(k, metadata -> k), '{}'::jsonb)
+                                          FROM unnest(%s::text[]) k WHERE metadata ? k)
+                             FROM posts WHERE url = ANY(%s)""", (list(keys), list(urls)))
+            return {row[0]: dict(row[1] or {}) for row in cur.fetchall()}
+
     def recent_external_ids(self, source_id: str, limit: int = 100) -> List[str]:
         """The source's newest stored posts' own ids (a listing read stops at the first of them, 0293)."""
         with db.connection(self.db_url) as conn, conn.cursor() as cur:
