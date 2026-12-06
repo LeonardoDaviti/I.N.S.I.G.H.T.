@@ -1,4 +1,4 @@
--- 0193_search_hyphen_names.sql (Stealth v10.68, issue 0307 fix 5: a hyphenated model name finds what its spaced form finds)
+-- 0194_search_hyphen_names.sql (Stealth v10.68, issue 0307 fix 5: a hyphenated model name finds what its spaced form finds)
 --
 -- "Qwen4-35B-A3B" found 1 post where "Qwen 4 35B A3B" found 30+ (break test 2026-12-06, G16). websearch_to_tsquery
 -- reads a hyphenated word as one phrase, the compound and its pieces in a row ('qwen4-35b-a3b' <-> 'qwen4' <-> '35b'
