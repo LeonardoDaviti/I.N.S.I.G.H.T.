@@ -1,11 +1,14 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 
 import { DEFAULT_THEME, THEME_STORAGE_KEY, ThemeProvider, useTheme } from '../ThemeProvider';
 import ThemeToggle from '../ThemeToggle';
 import {
   Button,
+  ExternalLink,
+  TextLink,
   Chip,
   Dialog,
   DialogContent,
@@ -209,5 +212,15 @@ describe('PageHeader, Tabs, Dialog', () => {
     expect(screen.getByRole('dialog', { name: 'Delete source?' })).toHaveTextContent('This cannot be undone.');
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});
+
+describe('links whose text is a web address (0308)', () => {
+  it('break anywhere, so a long address never widens a phone page; other link text breaks as words do', () => {
+    const long = 'https://reddit.com/r/LocalLLaMA/comments/1ycdxl0/qwen4_35b_a3b_is_out_and_it_is_good/';
+    render(<MemoryRouter><ExternalLink href={long}>{long}</ExternalLink><ExternalLink href={long}>A paper title</ExternalLink><TextLink to="/x">{'www.example.com/a/long/path/here'}</TextLink></MemoryRouter>);
+    expect(screen.getByRole('link', { name: long }).className).toContain('[overflow-wrap:anywhere]');
+    expect(screen.getByRole('link', { name: 'A paper title' }).className).not.toContain('anywhere');
+    expect(screen.getByRole('link', { name: 'www.example.com/a/long/path/here' }).className).toContain('[overflow-wrap:anywhere]');
   });
 });

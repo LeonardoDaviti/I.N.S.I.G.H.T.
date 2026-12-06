@@ -10,7 +10,7 @@ import { proxiedImage } from '../../lib/mediaProxy';
 import { seenRef } from '../../hooks/useSeen';
 import {
   chipParams, citeMarks, dayWord, fieldWord, filterChips, hostOf, kindWord, nextSort, searchParams, sinceLine, sortThings,
-  thingFacts, thingLinks, thingName, toggleChip, weekDay, weekLine, type FilterChipDef, type SortState,
+  cellWords, thingFacts, thingLinks, thingName, toggleChip, weekDay, weekLine, type FilterChipDef, type SortState,
 } from './briefWords';
 
 /**
@@ -197,7 +197,7 @@ function Cell({ thing, field }: { thing: Thing; field: ThingFieldDef }) {
   if (field.type === 'link' && typeof v.value === 'string') {
     return <ExternalLink href={v.shown} className="text-fg-2" title={v.shown}>{hostOf(v.shown)}</ExternalLink>;
   }
-  return <span title={v.quote ?? undefined}>{v.shown}</span>;
+  return <span title={v.quote ?? undefined}>{cellWords(field, v.shown)}</span>;
 }
 
 /** A kind's rows: a table at 640px and up (sortable headers when `sort` is given), a stack of cards below. */

@@ -79,6 +79,8 @@ export interface PostListProps extends Omit<FeedListProps, 'fixture'> {
     rows?: boolean;
     /** Shift+A asks to mark the whole list read ("Mark all News read"). */
     markAll?: () => void;
+    /** The context a row's post opens with (News, 0308): j/k there walk the list's rows. None: it opens on its own. */
+    context?: FeedContext;
   };
 }
 
@@ -91,7 +93,7 @@ function LateBatchLine({ batch, onOpen }: { batch: LateBatch; onOpen: (key: stri
       <span>
         Found {plural(batch.ids.length, 'older post')}{batch.source ? ` from ${batch.source}` : ''}{years ? ` · published ${years}` : ''}
       </span>
-      <button type="button" className={`underline underline-offset-2 hover:text-fg-1 ${FOCUS_RING}`} onClick={() => onOpen(batch.key)}>
+      <button type="button" className={`tap-area underline underline-offset-2 hover:text-fg-1 ${FOCUS_RING}`} onClick={() => onOpen(batch.key)}>
         Show
       </button>
     </div>
@@ -171,8 +173,9 @@ function PostListBody({
   const pageCursorById = useMemo(() => new Map(entries.map((entry) => [entry.id, entry.pageCursor])), [entries]);
 
   const contextFor = useCallback((item: FeedItemData): FeedContext | null => {
-    // a search result or a News story is not a place in a feed: it opens on its own
-    if (search || ranked) return null;
+    // a search result is not a place in a feed: it opens on its own; a ranked list's row, with the list's context
+    if (search) return null;
+    if (ranked) return ranked.context ?? null;
     // A group's posts are the newest of their source, so they sit on that source's first page.
     if (view === 'by_source') return { scope: `source:${item.source_id}`, filter, cursor: null };
     return { scope, filter, cursor: pageCursorById.get(item.id) ?? null };

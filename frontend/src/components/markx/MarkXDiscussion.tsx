@@ -28,7 +28,7 @@ export default function MarkXDiscussion({ postId }: { postId: string }) {
   if (!data?.thread) return null;
   const t = data.thread;
   const meta = [
-    data.status === 'answered' && data.points.length ? plural(data.points.length, 'point') : null,
+    data.status === 'answered' && data.points.length ? plural(data.points.length, 'takeaway') : null,   // not "points" (votes), 0308
     t.total != null ? `${plural(t.total, 'comment')} on ${t.name}` : `on ${t.name}`,
   ].filter(Boolean).join(' · ');
 

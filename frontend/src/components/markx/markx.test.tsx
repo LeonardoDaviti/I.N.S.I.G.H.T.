@@ -265,5 +265,8 @@ describe('the post page panel', () => {
     expect(untitled.textContent).toMatch(/^A story of 2 posts(?!.*2 posts)/);
     expect(untitled.textContent).not.toMatch(/·/);
     expect(titled.textContent).toMatch(/^Acme releases Widget 4\.1 · 3 posts/);
+    // 0308: each story opens its page
+    expect(within(titled).getByRole('link', { name: 'Acme releases Widget 4.1' })).toHaveAttribute('href', '/markx/stories/s2');
+    expect(within(untitled).getByRole('link', { name: 'A story of 2 posts' })).toHaveAttribute('href', '/markx/stories/s1');
   });
 });

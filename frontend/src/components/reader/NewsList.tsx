@@ -1,17 +1,18 @@
-import { Fragment, Suspense, lazy, useCallback, useMemo, useState } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
 import { useApi } from '../../services/ApiContext';
 import type { FeedItem, NewsMark, NewsOrder, NewsPage } from '../../services/api';
-import type { MarkxNewsSections } from '../../services/markx';
 import { discussionWords, rowPosts } from '../../lib/discussion';
-import { FEED_ROOT_KEY } from '../../hooks/useFeed';
+import { newsKey } from '../../hooks/useFeed';
 import { useReaderMutations, type UnreadChange } from '../../hooks/useReaderMutations';
-import type { ContextEntry } from '../../lib/feedContext';
+import { newsContext, type ContextEntry } from '../../lib/feedContext';
 import { errorMessage } from '../../lib/apiError';
 import { formatCount, plural } from '../../lib/format';
-import { inNewsParts, newsLine, newsPart } from '../../lib/news';
+import { canSection as sectionsShown, newsLine, newsPart, newsRowOrder, rowOfStory, sectionTitles } from '../../lib/news';
+import { feedItemDomId } from '../../lib/feedItem';
 import { newsReadState } from '../../lib/story';
 import { useAnnounce } from './LiveRegion';
 import { PostList } from './FeedList';
@@ -20,11 +21,6 @@ const ConfirmDialog = lazy(() => import('../ops/ConfirmDialog'));
 const MarkXNews = lazy(() => import('../markx/MarkXNews'));
 const YourInterests = lazy(() => import('./YourInterests'));
 const UNDO_MS = 5_000;
-
-/** Under the feed's root key: read, Later and Keep patch News like any cached feed. */
-function newsKey(scope: string, mark: NewsMark, order: NewsOrder | undefined, unread: boolean) {
-  return [...FEED_ROOT_KEY, 'news', scope, mark, order ?? 'default', unread ? 'unread' : 'all'];
-}
 
 /** The rows with an unread post over the whole scope: the API's count, moved by what was read or unread since in
  *  the rows loaded. */
@@ -51,19 +47,6 @@ function storyLine(item: FeedItem): string | undefined {
 
 const RANKED = { name: 'News', sectionOf, storyLine };
 
-/** "In sections" (0286): Haiku's sections in their order, the rows no answer placed yet first ("New since"); inside
- *  each, News' own order. A row is its section's by its row id (the story's id). */
-function inSections(items: FeedItem[], sections: MarkxNewsSections): FeedItem[] {
-  const title = sectionTitles(sections);
-  const order = new Map<string, number>([['New since', -1], ...sections.groups.map((g, n) => [g.title, n] as [string, number])]);
-  return [...items].sort((a, b) => (order.get(title(a)) ?? -1) - (order.get(title(b)) ?? -1));
-}
-
-function sectionTitles(sections: MarkxNewsSections | null | undefined): (item: FeedItem) => string {
-  const of = new Map<string, string>();
-  for (const g of sections?.groups ?? []) for (const id of g.rows) of.set(id, g.title);
-  return (item: FeedItem) => (item.story ? of.get(item.story.id) : undefined) ?? 'New since';
-}
 const DISCUSSION_POSTS = 200;   // the counts' query names at most this many posts (the API's cap)
 const ORDERS: NewsOrder[] = ['personal', 'ranked', 'coverage'];
 const ORDER_WORDS: Record<NewsOrder, string> = { personal: 'For you', ranked: 'Global only', coverage: 'By coverage' };
@@ -106,13 +89,22 @@ export default function NewsList({ scope, unread = false, helpOpen, onHelpOpenCh
     refetchOnReconnect: false,
   });
   const sections = query.data?.pages[0]?.sections;
-  const canSection = Boolean(sections?.at && sections.groups.length);
+  const canSection = sectionsShown(sections);
   const derived = useMemo(() => {
     const loaded = query.data?.pages.flatMap((page) => page.items) ?? [];
-    const items: FeedItem[] = sectioned && canSection && sections ? inSections(loaded, sections) : inNewsParts(loaded);
+    const items: FeedItem[] = newsRowOrder(loaded, sections, sectioned);
     const entries: ContextEntry[] = items.map((item) => ({ id: item.id, pageCursor: null }));
     return { items, groups: [], entries };
-  }, [query.data, sectioned, canSection, sections]);
+  }, [query.data, sectioned, sections]);
+  // 0308: News opened at a story's row (`#story-<id>`, a story page's "News" link): scrolled to it once it is loaded
+  const { hash } = useLocation();
+  const shownRow = useRef<string | null>(null);
+  const target = useMemo(() => rowOfStory(derived.items, hash), [derived.items, hash]);
+  useEffect(() => {
+    if (!target || shownRow.current === hash) return;
+    shownRow.current = hash;
+    document.getElementById(feedItemDomId(target.id))?.scrollIntoView?.({ block: 'center' });
+  }, [hash, target]);
   const oneSource = scope.startsWith('source:');
   const first = query.data?.pages[0];
   const older = mark === 'ix';
@@ -170,13 +162,15 @@ export default function NewsList({ scope, unread = false, helpOpen, onHelpOpenCh
   const sectionTitle = useMemo(() => sectionTitles(sections), [sections]);
   const ranked = useMemo(() => ({
     ...RANKED, rows: true, markAll: askMarkAll,
+    // 0308: a row opens its post with News as its context, so j/k there walk these rows in this order
+    context: newsContext(scope, { mark, order, unread, sectioned: sectioned && canSection }),
     sectionOf: sectioned && canSection ? (item: FeedItem) => sectionTitle(item) : RANKED.sectionOf,
     storyLine: (item: FeedItem) => {
       const line = storyLine(item);
       const talk = discussionWords(item, counts);
       return line && talk ? `${line} · ${talk}` : line;
     },
-  }), [askMarkAll, counts, sectioned, canSection, sectionTitle]);
+  }), [askMarkAll, counts, sectioned, canSection, sectionTitle, scope, mark, order, unread]);
 
   return (
     <>

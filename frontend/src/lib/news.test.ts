@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { inNewsParts, newsLine, newsPart, newsWords, NOTABLE, notableWords, scopeRoleWords } from './news.ts';
+import {
+  inNewsParts, newsLine, newsPart, newsRowOrder, newsWords, NOTABLE, notableWords, rowOfStory, scopeRoleWords,
+} from './news.ts';
 import { coveredBy } from './story.ts';
 
 const story = (names: string[]) => ({ id: 's', voices: names.length, posts: [], sources: names.map((name, i) => ({ id: String(i), name })) });
@@ -75,3 +77,26 @@ test('inNewsParts keeps the API order (score) inside each part, the newest part 
     row('last-week', 'earlier', 9, 28), row('old-low', 'earlier', 9, 13), row('week-low', 'earlier', 10, 3)];
   assert.deepEqual(inNewsParts(rows, now).map((r) => r.id), ['new', 'week-high', 'week-low', 'last-week', 'old-high', 'old-low']);
 });
+
+test('the order News shows: by part, or in Haiku’s sections when that view is on (j/k follow it, 0308)', () => {
+  const now = new Date('2026-12-05T12:00:00Z');
+  const row = (id: string, part: 'recent' | 'earlier') => ({ id, story: { id }, news: { part, first_at: '2026-12-05T10:00:00Z' } });
+  const rows = [row('a', 'earlier'), row('b', 'recent'), row('c', 'recent')];
+  const sections = { at: '2026-12-05T11:00:00Z', pending: false, groups: [{ title: 'Chips', rows: ['a'] }, { title: 'Models', rows: ['c'] }], new: [] };
+  assert.deepEqual(newsRowOrder(rows, sections, false, now).map((r) => r.id), ['b', 'c', 'a']);
+  // "New since" (b, placed by no answer) first, then Chips (a), then Models (c)
+  assert.deepEqual(newsRowOrder(rows, sections, true, now).map((r) => r.id), ['b', 'a', 'c']);
+  assert.deepEqual(newsRowOrder(rows, { ...sections, at: null }, true, now).map((r) => r.id), ['b', 'c', 'a']);
+});
+
+test('a story page’s News link names its row; News finds the row by Mark X’s story or the row’s own (0308)', () => {
+  const rows = [
+    { id: 'p1', story: { id: 'r1' }, news: { markx: { story: 'mx9' } } },
+    { id: 'p2', story: { id: 'r2' }, news: null },
+  ];
+  assert.equal(rowOfStory(rows, '#story-mx9')?.id, 'p1');
+  assert.equal(rowOfStory(rows, '#story-r2')?.id, 'p2');
+  assert.equal(rowOfStory(rows, '#story-none'), null);
+  assert.equal(rowOfStory(rows, ''), null);
+});
+

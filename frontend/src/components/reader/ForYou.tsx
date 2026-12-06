@@ -19,14 +19,14 @@ export default function ForYou({ personal, row, post }: { personal: NewsPersonal
         {personal.why && top ? (
           <>
             <span><span className="font-semibold">For you</span>{` · ${personal.why}`}</span>
-            <button type="button" className="underline-offset-2 hover:underline hover:text-fg-1" disabled={correct.isPending}
+            <button type="button" className="tap-area underline-offset-2 hover:underline hover:text-fg-1" disabled={correct.isPending}
               onClick={() => correct.mutate({ dim: top.dim, key: top.key, name: top.name,
                 answer: top.by === 'learned' ? 'none' : 'undo' })}>
               Not why
             </button>
           </>
         ) : null}
-        <button type="button" aria-expanded={open} className="underline-offset-2 hover:underline hover:text-fg-1"
+        <button type="button" aria-expanded={open} className="tap-area underline-offset-2 hover:underline hover:text-fg-1"
           onClick={() => setOpen(!open)}>
           Teach
         </button>

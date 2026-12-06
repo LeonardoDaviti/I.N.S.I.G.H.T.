@@ -143,13 +143,17 @@ function Reader({ scope }: { scope: string }) {
   const [voiceName, setVoiceName] = useState<string | null>(null);
   const title = scope.startsWith('voice:') ? (voiceName ?? 'Voice') : scopeLabel(scope, folders.data, sourceNames);
   // A topic track's own items counted (the server's, refreshed with the unread counts), unless every post is listed.
-  const scopeCount = trackCount && !allSources ? trackCount.unread : scopeUnreadCount(counts.data, scope);
+  // 0308: a track's count is not known while Mark X or the topics are asked: the pill starts counting only then (the
+  // folder's count first, then the track's own, read as new posts arriving: a false "N new posts" on open).
+  const countPending = oneTrack && (markxState === undefined || topics.pending);
+  const scopeCount = countPending ? null : trackCount && !allSources ? trackCount.unread : scopeUnreadCount(counts.data, scope);
   const updates = oneSource && Boolean(health.data?.rows.find((row) => `source:${row.source_id}` === scope)?.watch_changes);
 
   const currentKey = useMemo(() => feedKey(scope, filter, view, fixture?.name, allSources), [allSources, filter, fixture?.name, scope, view]);
-  const newPosts = useNewPosts(scopeCount, JSON.stringify(currentKey), scope);
   // The track's own count is not patched as posts are read (only refetched): the pill's baseline follows it down.
   const ownCount = Boolean(trackCount && !allSources);
+  // Which count the pill reads is part of its key: a switch of counts starts a new baseline, never "new posts".
+  const newPosts = useNewPosts(scopeCount, JSON.stringify([...currentKey, ownCount ? 'track' : 'scope']), scope);
   const onUnreadDelta = ownCount ? undefined : newPosts.onUnreadDelta;
   const waiting = trackCount && !allSources && (readerView === 'stream' || readerView === 'by_source') ? trackCount.waiting ?? 0 : 0;
 

@@ -12,6 +12,7 @@ import { StoryChain } from '../components/markx/MarkXChain';
 import { StoryThings } from '../components/markx/MarkXEntities';
 import { useApi } from '../services/ApiContext';
 import { plural } from '../lib/format';
+import { newsRowHref } from '../lib/feedContext';
 
 const H2 = 'border-b border-line pb-2 text-[0.8125rem] font-semibold text-fg-2';
 
@@ -40,7 +41,7 @@ export default function MarkXStoryPage() {
       <PageHeader title={d.story.headline || 'A Mark X story'}
         meta={`${plural(d.counts.members, 'member')} · ${plural(d.counts.worth, 'worth opening', 'worth opening')}`}>
         <div className="space-y-6">
-          <p className="text-[0.8125rem] text-fg-2"><TextLink to="/markx" muted>Mark X News</TextLink></p>
+          <p className="text-[0.8125rem] text-fg-2"><TextLink to={newsRowHref(d.story.id)} muted>Back to News</TextLink></p>
           <StoryThings things={d.things} />
           <p className="text-[0.75rem] leading-5 text-fg-3" data-header={d.header.source}>{d.header.text}</p>
           {!d.judged ? (

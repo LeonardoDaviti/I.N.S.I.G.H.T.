@@ -26,7 +26,7 @@ export function TeachPanel({ teach, row, post, onTaught }: {
     <div data-teach className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[0.8125rem] leading-5 text-fg-3">
       {(['more', 'less'] as const).map((d) => (
         <button key={d} type="button" aria-pressed={direction === d}
-          className={`underline-offset-2 hover:underline ${direction === d ? 'font-semibold text-fg-1' : ''}`}
+          className={`tap-area underline-offset-2 hover:underline ${direction === d ? 'font-semibold text-fg-1' : ''}`}
           onClick={() => setDirection(direction === d ? null : d)}>
           {d === 'more' ? 'More' : 'Less'}
         </button>
@@ -36,7 +36,7 @@ export function TeachPanel({ teach, row, post, onTaught }: {
           <span>because of:</span>
           {targets.map((t) => (
             <button key={`${t.dim}:${t.key}`} type="button" disabled={mutation.isPending}
-              className="rounded border border-line px-1.5 text-fg-2 hover:text-fg-1"
+              className="tap-area-over rounded border border-line px-1.5 text-fg-2 hover:text-fg-1"
               onClick={() => send(t, direction)}>
               {t.label}{t.answer === 'more' || t.answer === 'less' ? ` (${t.answer})` : ''}
             </button>
@@ -46,7 +46,7 @@ export function TeachPanel({ teach, row, post, onTaught }: {
       {last ? (
         <span role="status">
           {`Taught: ${last.answer} of ${last.target.name}. `}
-          <button type="button" className="underline underline-offset-2 hover:text-fg-1" onClick={() => send(last.target, 'undo')}>
+          <button type="button" className="tap-area underline underline-offset-2 hover:text-fg-1" onClick={() => send(last.target, 'undo')}>
             Undo
           </button>
         </span>

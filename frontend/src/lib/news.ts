@@ -1,4 +1,5 @@
 import type { FeedStory, NewsScore } from '../services/api';
+import type { MarkxNewsSections } from '../services/markx';
 import { plural } from './format.ts';
 import { coveredNames } from './story.ts';
 
@@ -74,4 +75,48 @@ export function inNewsParts<T extends { news?: (Pick<NewsScore, 'part' | 'first_
   const rank = (item: T) => (item.news ? newsPart(item.news, now).rank : 0);
   // Array sort is stable: within a part the API's order stays.
   return [...items].sort((a, b) => rank(a) - rank(b));
+}
+
+type SectionedRow = { story?: { id: string } | null };
+
+/** A row's section title under Haiku's sections (0286): its group's, or "New since" when no answer placed it. */
+export function sectionTitles(sections: MarkxNewsSections | null | undefined): (item: SectionedRow) => string {
+  const of = new Map<string, string>();
+  for (const g of sections?.groups ?? []) for (const id of g.rows) of.set(id, g.title);
+  return (item: SectionedRow) => (item.story ? of.get(item.story.id) : undefined) ?? 'New since';
+}
+
+/** "In sections" (0286): Haiku's sections in their order, the rows no answer placed yet first ("New since"); inside
+ *  each, News' own order. A row is its section's by its row id (the story's id). */
+export function inSections<T extends SectionedRow>(items: T[], sections: MarkxNewsSections): T[] {
+  const title = sectionTitles(sections);
+  const order = new Map<string, number>([['New since', -1], ...sections.groups.map((g, n) => [g.title, n] as [string, number])]);
+  return [...items].sort((a, b) => (order.get(title(a)) ?? -1) - (order.get(title(b)) ?? -1));
+}
+
+/** Whether a News page's sections can be shown ("In sections" is offered only then). */
+export function canSection(sections: MarkxNewsSections | null | undefined): sections is MarkxNewsSections {
+  return Boolean(sections?.at && sections.groups.length);
+}
+
+/** News's rows in the order the list shows them: by part, or in Haiku's sections when that view is on and the
+ *  page has them. NewsList and the post page's j/k (0308) both use it, so the walk follows the list. */
+export function newsRowOrder<T extends SectionedRow & { news?: (Pick<NewsScore, 'part' | 'first_at'> & { notable?: boolean }) | null }>(
+  items: T[],
+  sections: MarkxNewsSections | null | undefined,
+  sectioned: boolean,
+  now: Date = new Date(),
+): T[] {
+  return sectioned && canSection(sections) ? inSections(items, sections) : inNewsParts(items, now);
+}
+
+/** The News row a `#story-<id>` address names: the row of that story (Mark X's, or the row's own id). */
+export function rowOfStory<T extends { id: string; story?: { id: string } | null; news?: { markx?: { story?: string | null } | null } | null }>(
+  items: readonly T[],
+  hash: string,
+): T | null {
+  const m = /^#story-(.+)$/.exec(hash);
+  if (!m) return null;
+  const id = decodeURIComponent(m[1]);
+  return items.find((item) => item.news?.markx?.story === id) ?? items.find((item) => item.story?.id === id) ?? null;
 }

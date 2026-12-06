@@ -111,4 +111,19 @@ describe('a topic track lists only its posts (v10.12.1)', () => {
     expect(screen.queryByRole('switch', { name: 'All posts from its sources' })).toBeNull();
     expect(screen.queryByTestId('reader-track-waiting')).toBeNull();
   });
+
+  it('no false "N new posts" on open: the pill counts from the track’s own count once it is loaded (0308)', async () => {
+    // the folder's count (3) arrives first; the track's own (40) a moment later: that is no arrival of 37 posts
+    let release: (value: unknown) => void = () => {};
+    vi.spyOn(trackCountsApi, 'counts').mockReturnValue(new Promise((resolve) => { release = resolve; }) as never);
+    const api = base();
+    api.getUnreadCounts = vi.fn().mockResolvedValue({ total: 3, by_source: {}, by_folder: { [TOPIC]: 3 } });
+    render(api, `/read/folder/${TOPIC}?view=stream`);
+    await vi.waitFor(() => expect(api.getUnreadCounts).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release({ by_track: { [TOPIC]: { unread: 40, discover: 0, count: 40, waiting: 0 } } });
+    expect((await screen.findAllByText('40 unread')).length).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole('button', { name: /new post/ })).toBeNull();
+  });
 });

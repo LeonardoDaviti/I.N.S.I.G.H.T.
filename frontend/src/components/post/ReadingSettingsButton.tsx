@@ -66,7 +66,7 @@ export default function ReadingSettingsButton() {
             const next = event.relatedTarget as Node | null;
             if (next && !popoverRef.current?.contains(next) && !buttonRef.current?.contains(next)) setOpen(false);
           }}
-          className="absolute right-0 top-full z-40 mt-1 w-[min(19rem,calc(100vw-2rem))] rounded-lg border border-line-strong bg-raised px-4 py-3 text-fg shadow-overlay focus:outline-none"
+          className="absolute right-0 top-full z-40 mt-1 max-h-[calc(100dvh-var(--topbar-h)-5rem)] w-[min(21rem,calc(100vw-1.5rem))] overflow-y-auto rounded-lg border border-line-strong bg-raised px-4 py-3 text-fg shadow-overlay focus:outline-none"
         >
           <Suspense fallback={<p className="text-[0.8125rem] text-fg-3">Loading…</p>}>
             <ReadingSettingsPanel />

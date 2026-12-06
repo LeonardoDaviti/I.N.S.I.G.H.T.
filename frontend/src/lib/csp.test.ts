@@ -26,3 +26,12 @@ test('no plugins, no <base>, no framing by other sites', () => {
     assert.ok(policy.includes(directive), directive);
   }
 });
+
+test("frames: this site and YouTube's no-cookie player only (the post page's video, 0308)", () => {
+  const frameSrc = /frame-src ([^;]+)/.exec(policy)?.[1]?.trim().split(/\s+/) ?? [];
+  assert.deepEqual([...frameSrc].sort(), ["'self'", 'https://www.youtube-nocookie.com'].sort());
+  const page = read('../pages/PostDetailPage.tsx');
+  const embeds = [...page.matchAll(/<iframe[\s\S]*?src=\{`(https:\/\/[^/`]+)/g)].map((m) => m[1]);
+  assert.ok(embeds.length > 0);
+  for (const origin of embeds) assert.ok(frameSrc.includes(origin), `an embed the policy blocks: ${origin}`);
+});

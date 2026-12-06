@@ -12,6 +12,7 @@ import { PostFigure, PostImageList } from '../components/post/PostImages';
 import { postMedia } from '../components/post/media';
 import { Button, Skeleton } from '../components/ui';
 import { EmptyState, FOCUS_RING, Notice } from '../components/states';
+import { BAR_HIDDEN, BAR_MOTION, useBarOnScroll } from '../hooks/useBarOnScroll';
 import { useDevFixtureApi } from '../hooks/useDevFixtureApi';
 import DevDataSwitch from '../components/ops/DevDataSwitch';
 import ShortcutHelp from '../components/reader/ShortcutHelp';
@@ -25,7 +26,7 @@ import { useFlowPreference, useShortcutPreference } from '../hooks/useShortcutPr
 import { useReadingSettings } from '../hooks/useReadingSettings';
 import { READING_TEXT_CLASS, readingStyle } from '../lib/readingSettings';
 import {
-  decodeFeedContext, postHref, scopePath, sourceReadPath, type ContextEntry, type FeedContext,
+  contextFeedPath, decodeFeedContext, postHref, scopePath, sourceReadPath, type ContextEntry, type FeedContext,
 } from '../lib/feedContext';
 import TextLink, { ExternalLink } from '../components/ui/TextLink';
 import { rememberSelection } from '../lib/readerSelection';
@@ -434,8 +435,11 @@ function ReadingFrame({ children }: { children: ReactNode }) {
 }
 
 function NavBand({ children }: { children?: ReactNode }) {
+  // 0308: on a phone the band hides while scrolling down and returns on a scroll up (one bar over the text, not two)
+  const hidden = useBarOnScroll();
   return (
-    <div data-nav-band className="reader-material reader-edge sticky top-topbar z-30 px-4 py-1 sm:px-6">
+    <div data-nav-band data-bar-hidden={hidden || undefined}
+      className={`reader-material reader-edge sticky top-topbar z-30 px-4 py-1 sm:px-6 ${BAR_MOTION} ${hidden ? BAR_HIDDEN : ''}`}>
       <div className={GRID_CLASS}>
         <div className="min-h-[2rem] min-w-0">{children}</div>
       </div>
@@ -613,9 +617,7 @@ function PostReader({ postId, api, fixture }: { postId: string; api: Api; fixtur
   }, [nextId, nextCursor]);
   const caughtUp = continuous && atEnd && currentPost !== null && !neighbors.next && !neighbors.loading;
 
-  const feedPath = ctx
-    ? `${scopePath(ctx.scope)}${ctx.filter === 'unread' ? '' : `?filter=${ctx.filter}`}`
-    : '/';
+  const feedPath = contextFeedPath(ctx);
   const returnTo = (location.state as { returnTo?: string } | null)?.returnTo;
   // `default` is the key of the first entry: opened directly or reloaded, there is no in-app Back.
   const hasHistory = location.key !== 'default';
@@ -960,8 +962,16 @@ function PostArticle({ postId, detail, api, fixture, current, readOn, divider, o
 
   const bodyHtml = typeof post?.content_html === 'string' && post.content_html.trim() ? post.content_html : null;
   const renderContent = bodyHtml ?? (typeof post?.content === 'string' ? post.content : '');
-  // Images the body already shows stay inline; the first other one under the title, the rest after the text.
-  const media = useMemo(() => postMedia(post, `${renderContent}\n${post.content || ''}`), [post, renderContent]);
+  // The API's title is already the short one; a post whose whole text is that title shows it once.
+  const displayTitle = post.title || 'Untitled post';
+  const bodyIsTitle = useMemo(() => postPlainText(post).replace(/\s+/g, ' ') === displayTitle, [post, displayTitle]);
+  // Images the body already shows stay inline; the first other one under the title, the rest after the text. A body
+  // that is only the title is not shown, so its pictures are not inline: they show as the post's own (0308: an X
+  // post whose text is its title showed none of its 4 images).
+  const media = useMemo(
+    () => postMedia(post, bodyIsTitle ? '' : `${renderContent}\n${post.content || ''}`),
+    [post, renderContent, bodyIsTitle],
+  );
   const bodyImageSrc = useCallback((src: string) => proxiedImage(postId, src), [postId]);
   // The same element while the body is the same, so a block keeps its focus across state changes.
   const internalLinks = post?.internal_links;
@@ -1001,9 +1011,6 @@ function PostArticle({ postId, detail, api, fixture, current, readOn, divider, o
   };
   const sourceName = postSourceName(post);
   const site = pageSite(post);
-  // The API's title is already the short one; a post whose whole text is that title shows it once.
-  const displayTitle = post.title || 'Untitled post';
-  const bodyIsTitle = useMemo(() => postPlainText(post).replace(/\s+/g, ' ') === displayTitle, [post, displayTitle]);
   const longPost = useMemo(() => postPlainText(post).length >= LONG_POST_CHARS, [post]);
   const position = useReadingPosition({
     postId, api, body: bodyRef, end: endRef, saved: detail.reader_state ?? null,
@@ -1107,7 +1114,7 @@ function PostArticle({ postId, detail, api, fixture, current, readOn, divider, o
               <>
                 <TextLink
                   to={sourceReadPath(post.source_id)}
-                  className="min-w-0 font-medium decoration-transparent [overflow-wrap:anywhere] hover:decoration-fg-3"
+                  className="tap-area min-w-0 font-medium decoration-transparent [overflow-wrap:anywhere] hover:decoration-fg-3"
                   title={post.source_display_name || post.source}
                 >
                   {middleTruncate(sourceName, 40)}

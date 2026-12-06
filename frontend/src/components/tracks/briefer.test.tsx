@@ -9,7 +9,7 @@ import TrackSheet from './TrackSheet';
 import { ThingsView } from './TrackBrief';
 import ReaderNavRail from '../reader/ReaderNavRail';
 import {
-  chipParams, citeMarks, dayWord, filterChips, mondayOf, nextSort, sinceLine, sortThings, toggleChip,
+  cellWords, chipParams, citeMarks, dayWord, filterChips, mondayOf, nextSort, sinceLine, sortThings, toggleChip,
   weekLine,
 } from './briefWords';
 import {
@@ -124,6 +124,16 @@ describe('the briefer words', () => {
     expect(weekLine('2026-11-16', '2026-11-22')).toBe('week of 16-22 Nov');
     expect(weekLine('2026-09-28', '2026-10-04')).toBe('week of 28 Sep-4 Oct');
     expect(mondayOf(NOW)).toBe('2026-11-16T00:00:00.000Z');
+  });
+
+  it('an enum value reads as words in its chip and its cell; the API keeps its own value (0308)', () => {
+    const fields: ThingFieldDef[] = [{ name: 'name', type: 'text' }, { name: 'category', type: 'enum', values: ['3d_print', 'home_build'] }];
+    const things = [{ fields: { name: { value: 'Case', shown: 'Case' }, category: { value: '3d_print', shown: '3d_print' } } }] as unknown as Thing[];
+    const [chip] = filterChips(fields, things);
+    expect(chip.label).toBe('3d print');
+    expect(chip.params).toEqual({ category: '3d_print' });
+    expect(cellWords(fields[1], '3d_print')).toBe('3d print');
+    expect(cellWords(fields[0], 'snake_case_name')).toBe('snake_case_name');
   });
 
   it('builds filter chips from each type, for three kinds of track', () => {

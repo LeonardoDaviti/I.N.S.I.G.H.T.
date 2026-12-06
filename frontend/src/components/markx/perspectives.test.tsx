@@ -5,6 +5,7 @@ import { Route, Routes } from 'react-router-dom';
 
 import MarkXStoryPage from '../../pages/MarkXStoryPage';
 import { PerspectiveAccuracy } from './MarkXPerspectives';
+import { byWords } from '../../lib/perspectives';
 import type { MarkxPerspectiveAccuracy, MarkxPerspectiveLine, MarkxStoryView } from '../../services/markx';
 import { makeFakeApi } from '../../test/fakeApi';
 import { renderWithProviders } from '../../test/render';
@@ -68,6 +69,21 @@ describe('Mark X perspectives and the story sheet (issue 0119 B6-B7)', () => {
     expect(within(worth).getByText(/2 copies folded/)).toBeInTheDocument();
     expect(screen.getByText(/1 says the same/)).toBeInTheDocument();
     expect(sheet.compareDocumentPosition(worth) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('a label code gave says why in words, never the rule code (0308)', async () => {
+    renderPage({ getMarkxStory: vi.fn().mockResolvedValue(VIEW) });
+    expect(await screen.findByText(/by rule: adds nothing of its own/)).toBeInTheDocument();
+    expect(screen.queryByText(/code:/)).toBeNull();
+    expect(byWords('code:maker-link')).toBe('by rule: links to the maker’s page');
+    expect(byWords('code:some_new-rule')).toBe('by rule: some new rule');
+    expect(byWords('haiku')).toBe('Haiku');
+  });
+
+  it('"Back to News" opens News at this story’s row, not the Mark X page (0308)', async () => {
+    renderPage({ getMarkxStory: vi.fn().mockResolvedValue(VIEW) });
+    expect(await screen.findByRole('link', { name: 'Back to News' })).toHaveAttribute('href', `/?view=news#story-${VIEW.story.id}`);
+    expect(screen.queryByRole('link', { name: 'Mark X News' })).toBeNull();
   });
 
   it('labels a member right or wrong, the right label one tap later, and a fact with its reason', async () => {
