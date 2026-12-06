@@ -11,10 +11,10 @@ rule is a policy and every caller says which one it counts by:
   - `Policy.NEWS_IX`: STORIES_IX with every owner's channels one voice, not only the confirmed ones.
 A saved post is no voice under any policy. Entry points: `voice_of`, `count`, `others_of`, `groups`.
 
-Under every policy a post that only carries someone else's words is that someone's voice, never its carrier's (0306):
-a repost of an account none of your sources follows is that account's (`author_key`), and a link submission (a Hacker
-News item, a Reddit link post) or a citation of a page another source owns is the page's publisher's (`stands_for`,
-`page_voice`). A post's own voice is `own`.
+Under every policy a link submission (a Hacker News item, a Reddit link post) or a citation of a page another source
+owns is the page's publisher's voice, never its carrier's (0306: `stands_for`, `page_voice`). A post's own voice is
+`own`. A repost of an account none of your sources follows is the reposting feed's voice unless STRANGER_REPOST_VOICE
+(an open owner decision, 0306 1a).
 
 The keys are this module's: no caller builds or reads one by hand. Mark IX's are stored (story_posts.voice,
 news_posts.voice, the News owners, Discover's addresses), so their forms never change; the constructors and readers
@@ -33,6 +33,13 @@ class Policy(Enum):
     STORIES_IX = "stories_ix"
     NEWS_IX = "news_ix"
 
+
+# 0306 1a, an open owner decision. True: a repost (or forward) of an account no source follows is that account's voice
+# (`author_key`; Mark X: its account), never the feed's. Measured on the 2026-12-05 rows it adds voices to 44 rows (one
+# feed's reposts of 6 accounts: 1 voice -> 6) and drops 3 below 2. False, the rule before 0306: the reposting feed's
+# voice. The review's other reading, no voice at all, would drop 87 rows (and real makers' announcements with them).
+# Flipping it: add a stranger's repost to utils/stamps.py's sample, so the rules' stamp changes and stories are remade.
+STRANGER_REPOST_VOICE = False
 
 NOT_VOICE = frozenset({"saved"})      # a post the owner saved is no independent voice (both engines)
 
@@ -110,12 +117,12 @@ def stands_for(kind: Optional[str], url: Optional[str], shared: Optional[str] = 
 def own(kind: Optional[str], source_id: str, site: str = "", author: Optional[str] = None, *,
         reposted: bool = False, author_source: Optional[str] = None, page: Optional[str] = None) -> str:
     """A StoryPost's own voice (stored as story_posts.voice and news_posts.voice): the publisher of the page it stands
-    for (`stands_for`, `page_voice`); for a tweet of an account no source follows that its source reposted, that
-    account (`author_key`; a followed author's is `others_of`'s); else `key`."""
+    for (`stands_for`, `page_voice`); with STRANGER_REPOST_VOICE, for a tweet of an account no source follows that its
+    source reposted, that account (`author_key`; a followed author's is `others_of`'s); else `key`."""
     by_page = page_voice(page) if page else None
     if by_page:
         return by_page
-    if kind == "x" and reposted and author and not author_source:
+    if STRANGER_REPOST_VOICE and kind == "x" and reposted and author and not author_source:
         return author_key(author)
     return key(kind, source_id, site, author)
 
@@ -226,12 +233,12 @@ def counted_source(source_id: str, author_account: Optional[str], of_account: Ma
     """The source a post counts as under MARKX (Mark IX's rule, StoryPost.author_source): a post its feed
     carries but another account wrote (an X repost; a Telegram forward naming its channel) counts as that account's
     source when one of the sources follows that account (`of_account`: account -> the first source by id following
-    it, `followed_accounts`), else as that account itself (0306: a stranger's post is the stranger's voice, never the
-    feed's, so two feeds reposting one stranger are one voice). A quote or a reply is the feed's own post: its quoted
-    or replied-to account never adds a voice."""
+    it, `followed_accounts`); a stranger's post stays the feed's own voice, or with STRANGER_REPOST_VOICE is that
+    account itself (0306 1a, an owner decision). A quote or a reply is the feed's own post: its quoted or replied-to
+    account never adds a voice."""
     if not author_account:
         return source_id
-    return of_account.get(author_account) or author_account
+    return of_account.get(author_account) or (author_account if STRANGER_REPOST_VOICE else source_id)
 
 
 def feed_voice(source_id: str, account: str, of_account: Mapping[str, str]) -> str:

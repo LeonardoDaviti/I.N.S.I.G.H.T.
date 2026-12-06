@@ -1,7 +1,8 @@
 # 0306 Voices counting: a post that carries someone else's words is that someone's voice
 
 Status: built v10.68 (release slice R2b, 2026-12-07), not deployed. Fixes the counting bugs of the 2026-12-05
-break test (item 1, 1a–1e). The owner decisions of that review (staff with their company, translations and
+break test (item 1): 1b–1e ship on. 1a is built behind a switch that is off (the rule before 0306) and waits for an
+owner decision. The owner decisions of that review (staff with their company, translations and
 cross-posts as copies, a Reddit poster a voice only for a self post) are not made here: those rules are unchanged.
 
 ## Problem
@@ -25,7 +26,8 @@ because the count gave one voice two names:
 
 All in `utils/voice.py` (the one place that says who a post counts as). `StoryPost` asks it through `voice.own`.
 
-1. **A repost is its author's voice** (`voice.own`, `author_key`).
+1. **A repost is its author's voice: built, switched off** (`voice.STRANGER_REPOST_VOICE = False`; `voice.own`,
+   `author_key`). Off, a stranger's repost is the reposting feed's voice, exactly as before. On:
    - A tweet its source reposted, by an account no source follows, is `x:<account>`.
    - Two feeds reposting one stranger are one voice. The reposter's own posts stay its own voice.
    - A followed author's repost is unchanged: that author's source.
@@ -56,8 +58,9 @@ All in `utils/voice.py` (the one place that says who a post counts as). `StoryPo
    - `StoriesService._story_post` passes them on.
    - The reader's named voices (`repo_reader.story_voices`) take the media too, so a row still names as many
      sources as it counts.
-   - The stamps sample (`utils/stamps.py`) has a short media copy, a stranger's repost, and Hacker News pages.
-     The rules' stamp changes, so stories and News are made again on the next start.
+   - The stamps sample (`utils/stamps.py`) has a short media copy and Hacker News pages. The rules' stamp changes
+     for 1b–1e, so stories and News are made again on the next start. It holds no stranger's repost, so the 1a
+     switch leaves the stamp as it is (a test says so); flipping it means adding that case to the sample.
 
 ## Measured (the break test's saved rows, breakit/b5)
 
@@ -79,7 +82,8 @@ server.
 | 1c citations | 14 | 0 | 10 |
 | 1d submissions | 23 | 3 | 14 |
 | 1e short media copies | 3 | 0 | 3 |
-| All | 44 / 57 | 44 | **31 / 40** |
+| All five | 44 / 57 | 44 | 31 / 40 |
+| **As shipped (1b–1e, 1a off)** | 41 / 58 | 1 | **28 / 38** |
 
 No row rises to 2+ voices.
 
@@ -87,8 +91,8 @@ No row rises to 2+ voices.
 
 The review counted 153 rows (118 from the new forms).
 
-**1a was measured with another rule.** The review dropped a stranger's repost as no voice at all (87 rows). Here
-the stranger is a voice of its own, as specified, so 1a removes 3 rows. It adds voices to 44 rows: a reposter's
+**1a was measured with another rule, and is held.** The review dropped a stranger's repost as no voice at all (87
+rows). With the switch on, the stranger is a voice of its own, so 1a removes 3 rows. It adds voices to 44 rows: a reposter's
 reposts of several strangers are now several voices. In one row a followed account's 6 reposts of
 6 accounts go from 1 voice to 6 (row 3 → 9). Following an author no longer changes the count.
 
@@ -117,8 +121,13 @@ from the saved posts and toggles one fix at a time.
   - translations and cross-posts;
   - Reddit posters (only for a self post);
   - re-measuring NEWS_MIN_VOICES.
-- **1a's rule** is the one specified: a stranger is a voice. If the owner prefers the review's reading (a stranger
-  seen only through a repost is no voice), it is a one-line change in `voice.own` and in `counted_source`.
+- **1a, an open owner decision.** A repost of an account no source follows is, today, the reposting feed's voice
+  (`voice.STRANGER_REPOST_VOICE = False`). Two readings were measured:
+  - *The stranger is a voice of its own* (built; flip the switch to True and add a stranger's repost to the stamps
+    sample): 44 rows gain voices (a followed account's 6 reposts of 6 accounts: 1 voice → 6, row 3 → 9), 3 rows
+    drop below 2. Following an author no longer changes the count.
+  - *A stranger seen only through a repost is no voice* (the review's reading, not built): 87 rows drop below 2,
+    and real makers' announcements reposted by their staff would go with them.
 - **Naming.** A voice whose first post is a link post is named by that post's source, e.g. "Hacker News" for
   `site:<publisher>` when HN's post comes first. The count is right; the name is cosmetic.
 - **Discover's link voices** (`key_sql`, SQL) still key a link post by its source: Discover counts who linked an

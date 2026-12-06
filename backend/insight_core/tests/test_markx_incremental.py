@@ -501,10 +501,9 @@ class Incremental(unittest.TestCase):
         self.assertEqual((out["run"]["kind"], out["run"]["dirty_tasks"]), ("incremental", 3))   # the answers, still new
         self.full_writes_nothing()
 
-    def test_a_repost_counts_as_its_author(self):
+    def test_a_repost_counts_as_its_author_only_when_a_source_follows_the_author(self):
         """Mark IX's voice rule in Mark X (voice.counted_source): two feeds forwarding one followed channel are its one
-        voice; forwards of a stranger are the stranger's one voice (0306); a feed quoting a stranger is one. Full run
-        and kept state alike;
+        voice; forwards of a stranger stay two voices; a feed quoting a stranger is one. Full run and kept state alike;
         a source that starts following an author makes the next run full."""
         def forward(pid, name, username):
             self.cur.execute("UPDATE posts SET metadata = jsonb_build_object('forwarded_from', jsonb_build_object("
@@ -522,7 +521,7 @@ class Incremental(unittest.TestCase):
         f, g = self.post(5, "Gamma ships Doohickey"), self.post(6, "Doohickey by Gamma is out")
         forward(f, "Stranger Wire", stranger)
         forward(g, "Stranger Wire", stranger)
-        self.ix_story(f, g)                                            # a stranger's forwards: its one voice (0306)
+        self.ix_story(f, g)                                            # a stranger's forwards: the two feeds' voices
         x = insert_scratch_source(self.cur, platform="rss", settings_json=json.dumps({"display_name": "Ivo"}))
         self.cur.execute("UPDATE sources SET handle_or_url = %s WHERE id = %s",
                          (f"https://nitter.example.net/ivo{uuid.uuid4().hex[:6]}/rss", x))
@@ -534,8 +533,7 @@ class Incremental(unittest.TestCase):
         self.read_all([a, b, c, d, e, f, g, q1, q2])
         world = D.load(self.cur, self.now, D.Config())
         self.assertEqual(world.posts[d].source, followed)              # the followed channel's voice
-        self.assertEqual((D.voices(world.posts, [d, e]), D.voices(world.posts, [f, g])), (1, 1))
-        self.assertEqual(world.posts[f].source, "t.me/" + stranger)    # the stranger's channel, not the feed
+        self.assertEqual((D.voices(world.posts, [d, e]), D.voices(world.posts, [f, g])), (1, 2))
         quote = tasks.load_posts(self.cur, [q1, q2])
         self.assertEqual(tasks.voices(quote.values()), 1)              # a quote of a stranger adds no voice
         self.assertEqual(D.voices(world.posts, [a, b, c]), 3)
@@ -543,7 +541,7 @@ class Incremental(unittest.TestCase):
         self.cur.execute("SELECT a::text FROM mx_tasks WHERE kind = 'check'")
         checked = {r[0] for r in self.cur.fetchall()}
         self.assertTrue(checked & {b, c})
-        self.assertFalse(checked & {f, g})
+        self.assertIn(g, checked)
         self.assertFalse(checked & {d, e})
         self.cur.execute("SELECT voice FROM mx_inc_posts WHERE post_id = %s", (d,))
         self.assertEqual(self.cur.fetchone()[0], followed)            # the state keeps the voice
@@ -558,7 +556,7 @@ class Incremental(unittest.TestCase):
         out = self.go()                                                # the stranger is followed now: a full run
         self.assertEqual(out["run"]["kind"], "full")
         world = D.load(self.cur, self.now, D.Config())
-        self.assertEqual((D.voices(world.posts, [f, g]), world.posts[f].source), (1, also))
+        self.assertEqual(D.voices(world.posts, [f, g]), 1)
         self.assertEqual(self.go()["run"]["kind"], "incremental")
         self.full_writes_nothing()
 

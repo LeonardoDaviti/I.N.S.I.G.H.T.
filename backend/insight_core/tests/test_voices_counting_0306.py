@@ -1,6 +1,7 @@
 """News counts independent voices (0306): a post that only carries someone else's words is that someone's voice.
 
-1a a repost of an account no source follows is that account's voice (x:<account>), never the reposter's;
+1a (behind voice.STRANGER_REPOST_VOICE, off: an owner decision) a repost of an account no source follows is that
+   account's voice (x:<account>), never the reposter's;
 1b confirming a channel never splits its automatic owner group;
 1c a citation (a holder's post at a page another source owns, #!/cited-by/) is the page's publisher's voice;
 1d a Hacker News item or a Reddit link post is the voice of the page it shares;
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import json
 import unittest
+import unittest.mock
 import uuid
 from datetime import datetime, timezone
 
@@ -34,8 +36,35 @@ def news_count(posts, facts=None):
     return voice.count(posts, voice.Policy.NEWS_IX)
 
 
+class StrangerRepostsAsBefore(unittest.TestCase):
+    """1a is an open owner decision: by default (voice.STRANGER_REPOST_VOICE False) a stranger's repost is the
+    reposting feed's voice, exactly as before 0306."""
+
+    def test_the_switch_is_off(self):
+        self.assertIs(voice.STRANGER_REPOST_VOICE, False)
+
+    def test_a_stranger_repost_is_the_feeds_voice(self):
+        rt = sp("a", "feed1", "x", author="Stranger", reposted=True)
+        self.assertEqual(rt.voice, "source:feed1")
+        for policy in (voice.Policy.STORIES_IX, voice.Policy.NEWS_IX):
+            self.assertEqual(voice.voice_of(rt, policy), "source:feed1")
+        a, b = rt, sp("b", "feed2", "x", author="stranger", reposted=True)
+        self.assertEqual(news_count([a, b]), 2)
+        self.assertEqual(voice.counted_source("feed1", "x.com/stranger", {"x.com/acme": "s-acme"}), "feed1")
+        self.assertEqual(voice.counted_source("feed1", "x.com/acme", {"x.com/acme": "s-acme"}), "s-acme")
+
+    def test_the_rules_stamp_holds_no_1a_case(self):
+        """The stamp changes for 1b-1e only: the sample has no stranger's repost, so the switch leaves it as it is
+        (flipping it adds that case to utils/stamps.py, so stored stories are made again)."""
+        from insight_core.services.stories_service import _sample_stamps
+        off = _sample_stamps()
+        with unittest.mock.patch.object(voice, "STRANGER_REPOST_VOICE", True):
+            self.assertEqual(_sample_stamps(), off)
+
+
+@unittest.mock.patch.object(voice, "STRANGER_REPOST_VOICE", True)
 class StrangerReposts(unittest.TestCase):
-    """1a."""
+    """1a with the switch on (the rule kept for the owner's decision)."""
 
     def test_a_stranger_repost_is_the_strangers_voice(self):
         rt = sp("a", "feed1", "x", author="Stranger", reposted=True)
@@ -158,9 +187,11 @@ class LinkPosts(unittest.TestCase):
                  sp("b", "rd", "reddit", author="poster1", page=page),
                  sp("c", "feed1", "x", author="stranger", reposted=True),
                  sp("d", "feed2", "x", author="stranger", reposted=True)]
-        shaped = [{"source_id": p.source_id, "name": p.source_id, "kind": p.kind, "voice": p.voice, "owner": None,
-                   "others": [], "text_key": p.text_key} for p in posts]
-        self.assertEqual((len(named_voices(shaped)), news_count(posts)), (2, 2))
+        for switch, want in ((False, 3), (True, 2)):
+            with unittest.mock.patch.object(voice, "STRANGER_REPOST_VOICE", switch):
+                shaped = [{"source_id": p.source_id, "name": p.source_id, "kind": p.kind, "voice": p.voice,
+                           "owner": None, "others": [], "text_key": p.text_key} for p in posts]
+                self.assertEqual((len(named_voices(shaped)), news_count(posts)), (want, want), switch)
 
 
 class ShortCopies(unittest.TestCase):

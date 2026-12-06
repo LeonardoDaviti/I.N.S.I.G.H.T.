@@ -293,10 +293,6 @@ def posts() -> List[Dict[str, Any]]:
         p("j11", "s-tg2", _at(105, 20), "Кадр", "https://t.me/other_channel/255", content_hash="h-short-media", chars=40,
           html="<p>f</p>", media=["https://tg.bridge.example/media/other_channel/255/5400000000000000001_w_2.jpg",
                                   "https://tg.bridge.example/media/other_channel/255/preview/thumb.jpeg"]),
-        # Two feeds reposting one account no source follows: the account's voice, never the feeds' (0306)
-        p("t10", "s-x2", _at(108), "RT by @stranger_q: A stranger's tweet on sparse attention kernels",
-          "https://x.com/stranger_q/status/1900000000000000190", author="stranger_q", reposted_by=["author_y", "fan_z"],
-          html="<p>kernels</p>"),
         # The same title of 5+ words, styled letters as plain (NFKC), within 7 days; not 8 days on. The
         # first was stored after the second (a late fetch): the story keeps the second's id.
         p("k1", "s-beta", _at(110), "A Field Guide To Small Language Models", "https://beta.example/field-guide",
