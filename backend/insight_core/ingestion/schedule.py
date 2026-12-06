@@ -10,7 +10,7 @@ import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping
 
 from insight_core.ingestion.kinds.base import PolitenessProfile
 from insight_core.ingestion.types import OutcomeStatus
@@ -29,8 +29,10 @@ BACKOFF_DORMANT_MAX = timedelta(hours=env_float("INSIGHT_BACKOFF_DORMANT_MAX_HOU
 # A 5xx or a timeout is the other server's trouble: the same ladder capped at 12h, never dormant.
 BACKOFF_SERVER_MAX = timedelta(hours=env_float("INSIGHT_BACKOFF_SERVER_MAX_HOURS", 12))
 
-# A source is fetched at its own pace: at least daily posters every mean gap, slower ones every half gap.
-#   interval = clamp(min(mean_gap, max(mean_gap * HALF_GAP_SHARE, HALF_GAP_FROM)), TIER_INTERVAL_MIN, TIER_INTERVAL_MAX)
+# A source is fetched at its own pace: at least daily posters every usual gap, slower ones every half gap.
+#   interval = clamp(min(gap, max(gap * HALF_GAP_SHARE, HALF_GAP_FROM)), TIER_INTERVAL_MIN, TIER_INTERVAL_MAX)
+# where gap is the usual gap (cadence_gap: the median, stored as mean_gap_seconds). A usual gap under 7 days is thus
+# fetched at least every 3.5 days (84 h); only a source whose median gap is over 7 days waits longer (0301).
 # Probation is 6h: a new source's first fetches learn its cadence.
 PROBATION_INTERVAL = timedelta(hours=6)
 TIER_INTERVAL_MIN = timedelta(hours=1)     # the ingestion tick (run_scheduler: 60 minutes)
@@ -49,6 +51,10 @@ DUE_SLACK = timedelta(minutes=10)
 FAST_BELOW = timedelta(hours=12)
 MEDIUM_UP_TO = timedelta(days=7)
 MIN_CADENCE_SAMPLES = 3
+CADENCE_WINDOW = 20      # the newest publication moments the usual gap is read over
+# A publication time this close to the one before it is the same moment: a batch stamped when it was fetched (its
+# times microseconds or seconds apart) is one sample, never gaps of ~0. Under any real feed's gap between posts.
+SAME_MOMENT = timedelta(seconds=60)
 
 DEFAULT_MAX_POSTS_PER_FETCH = 20
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -220,6 +226,28 @@ def cadence_stats(source: Mapping[str, Any], state: "FetchStateRow | None") -> C
         linked_wanted_at=_aware(getattr(state, "linked_wanted_at", None)) if state else None,
         linked_url=getattr(state, "linked_url", None) if state else None,
     )
+
+
+def cadence_gap(published: Iterable[datetime | None],
+                window: int = CADENCE_WINDOW) -> tuple[timedelta | None, int]:
+    """A source's usual gap between posts and the samples it rests on: the MEDIAN of the gaps between its newest
+    `window` publication moments (0301). A moment is a distinct publication time; a time within SAME_MOMENT of the
+    one before it (the previous distinct time) is the same moment. (None, n) under MIN_CADENCE_SAMPLES moments.
+
+    The median, not the mean over the span: one old evergreen or back-filled item among the newest posts is one long
+    gap, which moves no median, and a batch stamped with one time (or a few seconds apart) is one sample, never gaps
+    of ~0. The cadence refresh (db/repo_fetch_state.py _REFRESH_CADENCE_SQL) is this rule in SQL; a parity test pins
+    them together.
+    """
+    stamps = sorted({_aware(at) for at in published if at is not None})
+    moments = [at for before, at in zip([None, *stamps], stamps) if before is None or at - before > SAME_MOMENT]
+    newest = moments[::-1][:max(int(window), 0)]
+    if len(newest) < MIN_CADENCE_SAMPLES:
+        return None, len(newest)
+    steps = sorted((newer - older).total_seconds() for newer, older in zip(newest, newest[1:]))
+    middle = len(steps) // 2
+    seconds = steps[middle] if len(steps) % 2 else (steps[middle - 1] + steps[middle]) / 2
+    return timedelta(seconds=seconds), len(newest)
 
 
 def tier_for(mean_gap: timedelta | None, sample_size: int) -> CadenceTier:

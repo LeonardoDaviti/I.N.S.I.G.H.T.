@@ -255,8 +255,36 @@ class FetchedPosts(list):
     failure: Optional[str] = None
     # what the fetch learned the source is ({"substack": True}): merged into its settings, read by that kind next
     recognised: Optional[dict] = None
-    # what the feed calls itself: the runner names a source that has no name by it
+    # what the feed calls itself: the runner names a source that has no name by it (set only when `unnamed`)
     title: Optional[str] = None
+
+
+def unnamed(source: Mapping[str, Any]) -> bool:
+    """Whether the source has no name of its own yet (settings.display_name empty): only then does a fetch say
+    what the source calls itself. A name the owner set, or one taken before, is never written over."""
+    return not str((source.get("settings") or {}).get("display_name") or "").strip()
+
+
+# A feed answered from another address with a single item while the source already holds more posts: the site
+# refuses this reader and serves a stand-in (a one-entry "your reader is blocked" feed), not the source's feed (0301).
+REFUSED_LINE = "the site refuses our reader: {url} answered from {landed} with a one-item feed"
+
+
+def redirected_single(url: str, landed: Optional[str], items: int) -> bool:
+    """Whether a feed answered from another address (after redirects) with exactly one item: the shape of a site's
+    stand-in for a reader it refuses. Its title is never a source's name."""
+    from insight_core.utils.url_normalization import normalize_url
+
+    return bool(landed) and items == 1 and (normalize_url(landed) or landed) != (normalize_url(url) or url)
+
+
+def refused_feed(url: str, landed: Optional[str], items: int, stored_posts: Any) -> Optional[str]:
+    """REFUSED_LINE when the answer is `redirected_single` and the source already holds more than one post; None
+    otherwise. A feed that moved keeps its items, so it is no refusal; a new source (under two posts) is not judged
+    by it, though its title still names nothing."""
+    if not redirected_single(url, landed, items) or int(stored_posts or 0) < 2:
+        return None
+    return REFUSED_LINE.format(url=url, landed=landed)
 
 
 # A feed collapses when over this share of its distinct items fold into another item's address; not tuned: the

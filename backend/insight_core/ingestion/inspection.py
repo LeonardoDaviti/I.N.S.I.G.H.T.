@@ -30,9 +30,10 @@ class DbInspectionRefresher:
     async def named(self, source: Mapping[str, Any], title: str) -> None:
         """What the feed calls itself (source_names.clean_name), as the name of a source that has none; a name the
         owner set is never written over. Never raises."""
+        from insight_core.ingestion.kinds.base import unnamed
         from insight_core.ingestion.source_names import clean_name
 
-        if str((source.get("settings") or {}).get("display_name") or "").strip():
+        if not unnamed(source):
             return
         name = clean_name(title, str(source.get("handle_or_url") or ""))
         if not name:

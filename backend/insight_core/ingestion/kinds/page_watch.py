@@ -29,7 +29,7 @@ from insight_core.adapters.base_adapter import BaseSourceAdapter
 from insight_core.db.repo_posts import BACKLOG_KEY, PAGE_READ_KEY
 from insight_core.ingestion.http import AddressMemory, Conditional, HttpError, KindHttp
 from insight_core.ingestion.kinds import embedded_article, parsing, paywall
-from insight_core.ingestion.kinds.base import UNREADABLE, FetchedPosts, Inspection, RateLimit, Source
+from insight_core.ingestion.kinds.base import UNREADABLE, FetchedPosts, Inspection, RateLimit, Source, unnamed
 from insight_core.ingestion.kinds.generic_rss import StoredUrls
 from insight_core.utils.addresses import host_of, publication_of
 from insight_core.utils.json_safe import iso
@@ -377,6 +377,7 @@ class Discovery:
     sitemap: Dict[str, Optional[datetime]]           # the sitemap's article URLs -> lastmod
     title: str = ""                                  # the listing page's own title (for the site's suffix)
     landed: str = ""                                 # where the listing page landed after its redirects
+    name: str = ""                                   # what the page calls its site (source_names.page_name)
 
     def candidates(self) -> List[str]:
         """Listing links first (page order), then the sitemap's others by lastmod, newest first."""
@@ -457,6 +458,8 @@ async def _discover(get: Reader, http: KindHttp, listing_url: str, prefix: Optio
     listing_key = page_key(listing)
     tag = TITLE_RE.search(page)
     title = html.unescape(parsing.meta_content(page, "og:title")).strip() or (parsing.strip_html(tag.group(1)) if tag else "")
+    from insight_core.ingestion.source_names import page_name   # source_names reads feeds through this package
+    site_name = page_name(page, listing_url) or ""   # og:site_name, else the <title>: an unnamed source's name
 
     def under(url: str, prefix: str) -> bool:
         # never a form or a numbered page of a listing
@@ -477,7 +480,7 @@ async def _discover(get: Reader, http: KindHttp, listing_url: str, prefix: Optio
             url = _clean(loc)
             if url and under(url, prefix):
                 sitemap.setdefault(first.setdefault(page_key(url), url), parsing.parse_datetime_value(lastmod))
-        return Discovery(prefix, listed, sitemap, title, landed=listing)
+        return Discovery(prefix, listed, sitemap, title, landed=listing, name=site_name)
 
     if prefix:   # the owner's prefix always wins, less any date it ends in
         return await found_under(stable_prefix(normalise_prefix(prefix)))
@@ -1137,6 +1140,8 @@ class PageWatchKind(BaseSourceAdapter):
                 posts.append(post)
         name_titles(posts, [found.title])   # the site's name off the titles
         got = FetchedPosts(posts)
+        if unnamed(source):
+            got.title = found.name or None   # an unnamed source's own name, as a feed's title names its source
         # where the listing page now lands, when another page (a site that moved its blog): the attention check
         # lists it; None again once it lands at its own address (merged only when it changed)
         got.recognised = {LANDS_AT_KEY: lands_elsewhere(str(source["handle_or_url"]), found.landed)}

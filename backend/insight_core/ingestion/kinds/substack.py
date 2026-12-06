@@ -14,11 +14,12 @@ import asyncio
 import hashlib
 import html
 import json
+import logging
 import re
 import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, List, Optional, Union
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union
 
 from insight_core.ingestion.credentials import CredentialProvider, MappingCredentials
 from insight_core.ingestion.http import HttpError, KindHttp
@@ -26,6 +27,7 @@ from insight_core.ingestion.kinds import parsing
 from insight_core.ingestion.kinds.base import (
     ArchivePage,
     BaseKind,
+    FetchedPosts,
     Inspection,
     KindUnavailable,
     PolitenessProfile,
@@ -36,8 +38,11 @@ from insight_core.ingestion.kinds.base import (
     resume_counts,
     skipped_counts,
     start_at,
+    unnamed,
 )
 from insight_core.utils.addresses import host_of
+
+logger = logging.getLogger("insight.ingestion.substack")
 
 SUBSTACK_HOST_KEY = "substack.com"
 SUBSTACK_PROFILE = PolitenessProfile(concurrency_pool="host-lock", page_delay_s=1)
@@ -313,15 +318,30 @@ class SubstackKind(BaseKind):
     # ------------------------------------------------------------------ SourceKind
 
     async def fetch_latest(self, source: Source, limit: int) -> List[Dict[str, Any]]:
+        """The newest posts; for a source with no name yet, also what the publication's feed calls itself (its
+        title, as generic_rss names a feed's source), read once more only while the source is unnamed."""
         base = publication_base(source)
         access = await self._access(source)
+        feed_text: Optional[str] = None
         try:
             items = await self._archive_items(base, 0, limit, access)
         except KindUnavailable:
             raise
         except Exception:
-            items = await self._rss_items(base, limit)
-        return await self._full_posts(source, base, items, self.profile.page_delay_s, access)
+            items, feed_text = await self._rss_items(base, limit)
+        got = FetchedPosts(await self._full_posts(source, base, items, self.profile.page_delay_s, access))
+        if unnamed(source):
+            got.title = parsing.feed_channel_title(feed_text if feed_text is not None else await self._feed(base))
+        return got
+
+    async def _feed(self, base: str) -> str:
+        """The publication's feed, "" when it does not answer (a name is no reason for a fetch to fail)."""
+        try:
+            feed_text, _ = await self.http.get_text(f"{base}/feed")
+        except Exception as exc:  # noqa: BLE001
+            logger.info("Substack: %s/feed not read for its name (%s)", base, str(exc)[:160])
+            return ""
+        return feed_text
 
     async def inspect(self, source: Source) -> Inspection:
         """The archive API's first page; when the API refuses it, the publication's sitemap."""
@@ -517,12 +537,13 @@ class SubstackKind(BaseKind):
             await self.http.sleep(self.profile.page_delay_s)
         return items[:limit]
 
-    async def _rss_items(self, base: str, limit: int) -> List[Dict[str, Any]]:
+    async def _rss_items(self, base: str, limit: int) -> Tuple[List[Dict[str, Any]], str]:
+        """The feed's newest `limit` items, and the feed."""
         feed_text, _ = await self.http.get_text(f"{base}/feed")
         items = []
         for post in parsing.parse_feed_posts(feed_text, f"{base}/feed")[:limit]:
             items.append({"slug": _slug_from_url(str(post.get("url") or "")), "_rss": post})
-        return items
+        return items, feed_text
 
     async def _full_posts(self, source: Source, base: str, items: List[Dict[str, Any]],
                           delay: float, access: str) -> List[Dict[str, Any]]:
