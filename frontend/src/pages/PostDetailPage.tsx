@@ -1365,7 +1365,7 @@ function PostArticle({ postId, detail, api, fixture, current, readOn, divider, o
       {post.news ? (
         <p data-news className="mt-8 min-w-0 text-[0.8125rem] leading-5 text-fg-3 [overflow-wrap:anywhere]">
           In News:{' '}
-          <TextLink to={`${scopePath(post.news.scope)}?view=news`} className="text-fg-2">{post.news.title}</TextLink>
+          <TextLink to={`${scopePath(post.news.scope)}?view=news${post.news.row ? `#story-${encodeURIComponent(post.news.row)}` : ''}`} className="text-fg-2">{post.news.title}</TextLink>
           {` · ${plural(post.news.voices, 'source')}`}
         </p>
       ) : null}

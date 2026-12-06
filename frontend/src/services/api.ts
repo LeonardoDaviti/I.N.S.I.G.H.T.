@@ -74,7 +74,7 @@ export interface Post {
   byline?: Byline | null;
   counts?: Counts | null;
   link?: { url: string; title: string | null; post_id: string | null; kind?: 'page' | 'picture' | 'video' } | null;
-  news?: { id: string; title: string; voices: number; lead_id: string; scope: string } | null;
+  news?: { id: string; title: string; voices: number; lead_id: string; scope: string; row?: string; story?: string | null; mark?: 'x' | 'ix' } | null;
   /** Why it shows its feed's summary only; null when read in full. */
   teaser_reason?: string | null;
   /** Its thread on a discussion site (0280): total is the site's count at the last fetch, null before one. */
