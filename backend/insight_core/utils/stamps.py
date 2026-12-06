@@ -163,18 +163,24 @@ def _post(pid: str, source: str, at: datetime, title: Optional[str], url: Option
           html: Optional[str] = None, text: Optional[str] = None, content_hash: Optional[str] = None, chars: int = 0,
           author: Optional[str] = None,
           reposted_by: Sequence[str] = (), updated: bool = False, stored: Optional[datetime] = None,
-          moved_to: Optional[str] = None, roundup: bool = False) -> Dict[str, Any]:
+          moved_to: Optional[str] = None, roundup: bool = False, media: Sequence[str] = ()) -> Dict[str, Any]:
     """A post as load_posts returns it, stored an hour after it was posted unless `stored` says when, with
-    its parts as the parser reads them (`html` only on the platforms, as load_posts reads them)."""
+    its parts as the parser reads them (`html` only on the platforms, as load_posts reads them), the page it only
+    carries and its media ids."""
+    from insight_core.utils import voice
+    from insight_core.utils.post_links import source_kind
     from insight_core.utils.post_parser import parse   # the parser's stamp reads this module
+    from insight_core.utils.story_rules import media_ids
     parts = parse(title, text, html, url)
+    kind = next(source_kind(s[1], s[2]) for s in SOURCES if s[0] == source)
     return {"id": pid, "source_id": source, "t": at, "title": title, "content_hash": content_hash or "h-" + pid,
             "text_chars": chars or 400, "url": url, "html": html, "updated": updated, "author": author,
             "reposted_by": list(reposted_by), "links": list(links), "link_texts": dict(texts or {}),
             "stored_at": stored or at + timedelta(hours=1),
             "shown_title": parts.title, "reply_to": parts.reply_to, "quoted": parts.quoted,
             "quoted_words": parts.quoted_words, "poster": parts.author, "words": parts.words, "opening": parts.opening,
-            "moved_to": moved_to, "roundup": roundup}
+            "moved_to": moved_to, "roundup": roundup, "media": media_ids(media),
+            "page": voice.stands_for(kind, url, parts.link_target if kind == "reddit" else None)}
 
 
 def _stored(url: str) -> str:
@@ -280,6 +286,13 @@ def posts() -> List[Dict[str, Any]]:
           html="<p>Стрим про инференс<br>В среду в 18:00 выходим в эфир с автором канала. Приходите, будет интересно.</p>"),
         p("j3", "s-tg1", _at(104), "Short one", "https://t.me/sample_channel/150", content_hash="h-short", chars=119, html="<p>s</p>"),
         p("j4", "s-tg2", _at(104, 30), "Short two", "https://t.me/other_channel/250", content_hash="h-short", chars=119, html="<p>s</p>"),
+        # ... unless its media files are the same ones: a short forward is a copy (0306); a thumbnail is no id
+        p("j10", "s-tg1", _at(105), "Кадр", "https://t.me/sample_channel/155", content_hash="h-short-media", chars=40,
+          html="<p>f</p>", media=["https://tg.bridge.example/media/sample_channel/155/5400000000000000001_w_2.jpg",
+                                  "https://tg.bridge.example/media/sample_channel/155/preview/thumb.jpeg"]),
+        p("j11", "s-tg2", _at(105, 20), "Кадр", "https://t.me/other_channel/255", content_hash="h-short-media", chars=40,
+          html="<p>f</p>", media=["https://tg.bridge.example/media/other_channel/255/5400000000000000001_w_2.jpg",
+                                  "https://tg.bridge.example/media/other_channel/255/preview/thumb.jpeg"]),
         # The same title of 5+ words, styled letters as plain (NFKC), within 7 days; not 8 days on. The
         # first was stored after the second (a late fetch): the story keeps the second's id.
         p("k1", "s-beta", _at(110), "A Field Guide To Small Language Models", "https://beta.example/field-guide",

@@ -9,6 +9,7 @@ only the story of its first and mentions the others (a told round-up, `StoryPost
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
@@ -24,6 +25,9 @@ from insight_core.utils.tree_rules import _PAGE, SLUG_MIN_WORDS, _origin_node, _
 # "The prototype's": plan/research/dedup-prototype's value, checked as a whole, never one value against another.
 SAME_TEXT_WITHIN = timedelta(days=30)     # the prototype's, not measured
 SAME_TEXT_MIN_CHARS = 120                 # the prototype's, not measured
+# A shorter text is a copy too when its pictures or videos are the same files (0306: a short Telegram forward keeps
+# the original's media file names). A file name is an id when it holds MEDIA_ID; "thumb.jpeg", "hqdefault.jpg" never.
+MEDIA_ID = re.compile(r"\d{6,}|[A-Za-z0-9_-]{20,}")
 SAME_TITLE_WITHIN = timedelta(days=7)     # the prototype's, not measured
 SAME_TITLE_MIN_WORDS = 5                  # the prototype's, not measured
 SAME_ADDRESS_WITHIN = SAME_TEXT_WITHIN    # two posts at one address (0064), as a shared text
@@ -87,6 +91,10 @@ class StoryPost:
     other_owners: Tuple[Optional[str], ...] = ()
     # its Mark X reading says it reports an event (None: no reading); a non-report never leads (`lead_order`)
     report: Optional[bool] = None
+    # the outside page it only carries (voice.stands_for: a citation's, an HN item's, a Reddit link post's): its voice
+    # is that page's publisher (0306)
+    page: Optional[str] = None
+    media: Tuple[str, ...] = ()            # its media files' ids (`media_ids`): a short text's copies share them
 
     @property
     def other_sources(self) -> Tuple[str, ...]:
@@ -94,13 +102,16 @@ class StoryPost:
 
     @property
     def voice(self) -> str:
-        """Its own voice (utils/voice.py), stored as story_posts.voice."""
-        return voice.key(self.kind, self.source_id, self.own_site, self.author)
+        """Its own voice (utils/voice.py, `voice.own`), stored as story_posts.voice."""
+        return voice.own(self.kind, self.source_id, self.own_site, self.author, reposted=self.reposted,
+                         author_source=self.author_source, page=self.page)
 
     @property
     def place(self) -> str:
-        """Where it was said: its voice, but a subreddit (not its poster) on Reddit."""
-        return voice.source_key(self.source_id) if self.kind == "reddit" else self.voice
+        """Where it was said: its source's own key (a publication's, a source's), but a subreddit (not its poster) on
+        Reddit. A repost or a link post is said where its feed said it, whoever its voice is (0306)."""
+        return voice.source_key(self.source_id) if self.kind == "reddit" else voice.key(
+            self.kind, self.source_id, self.own_site, self.author)
 
     @property
     def link_post(self) -> bool:
@@ -108,7 +119,7 @@ class StoryPost:
 
     @property
     def text_key(self) -> Optional[str]:
-        return text_key(self.content_hash, self.text_chars)
+        return text_key(self.content_hash, self.text_chars, self.media)
 
     @property
     def title_key(self) -> Optional[str]:
@@ -661,8 +672,31 @@ def roles(posts: Sequence[StoryPost]) -> Dict[str, str]:
     return out
 
 
-def text_key(content_hash: Optional[str], chars: int) -> Optional[str]:
-    return content_hash if content_hash and chars >= SAME_TEXT_MIN_CHARS else None
+def text_key(content_hash: Optional[str], chars: int, media: Iterable[str] = ()) -> Optional[str]:
+    """What copies of one text share: its hash, for SAME_TEXT_MIN_CHARS or more; a shorter text's with its media ids
+    (0306: identical short forwards with the same files are copies at any length). None: no copy key."""
+    if not content_hash:
+        return None
+    if chars >= SAME_TEXT_MIN_CHARS:
+        return content_hash
+    ids = sorted(set(media))
+    if not ids:
+        return None
+    return content_hash + "+" + hashlib.sha1("\n".join(ids).encode()).hexdigest()[:16]
+
+
+def media_ids(urls: Optional[Iterable[Any]]) -> Tuple[str, ...]:
+    """The ids of a post's media (its media_urls): each file name that holds MEDIA_ID, a preview's thumbnail aside.
+    A forward's files keep the original's names under the forwarder's own address."""
+    out = set()
+    for url in urls or ():
+        path = str(url).split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        if not path or "/preview/" in path:
+            continue
+        name = path.rsplit("/", 1)[-1]
+        if MEDIA_ID.search(name.rsplit(".", 1)[0]):
+            out.add(name)
+    return tuple(sorted(out))
 
 
 def text_chars_sql(text: str) -> str:
@@ -718,5 +752,5 @@ def source_site(hosts: Iterable[Tuple[str, int]], of: Callable[[str], str] = sit
 
 
 __all__ = ["StoryPost", "Story", "Edge", "Grouping", "apart", "group", "grouping", "story_times", "background", "story_start", "keys", "page_key", "threads", "date_alone",
-           "address_origins", "page_aliases", "paper_aliases", "link_via", "one_page", "roles", "named_voices", "text_key", "source_site", "title_key",
+           "address_origins", "page_aliases", "paper_aliases", "link_via", "one_page", "roles", "named_voices", "text_key", "media_ids", "source_site", "title_key",
            "anchors"]

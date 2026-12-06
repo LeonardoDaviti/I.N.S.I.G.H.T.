@@ -29,7 +29,7 @@ from insight_core.utils.media import feed_thumb
 from insight_core.utils import voice
 from insight_core.utils.byline import of_row as byline_of, repost_of, reposted_by_others, tweet_account
 from insight_core.utils.post_links import source_kind
-from insight_core.utils.story_rules import named_voices, text_key
+from insight_core.utils.story_rules import media_ids, named_voices, text_key
 from insight_core.db.repo_post_parts import shown_title
 from insight_core.utils.post_fields import SAVED_KEY, STORY_ONLY_KEY, TITLE_TEXT_CHARS
 from insight_core.markx import pairing
@@ -275,7 +275,7 @@ def story_voices(posts: Sequence[Dict[str, Any]], followed: Callable[[], Dict[st
             others = [{**o, "owner": owner(voice.source_key(o["id"]))} for o in others]
         shaped.append({"source_id": p["source_id"], "name": p["name"], "kind": kind, "others": others,
                        "voice": own, "owner": owner(own) if owners else None,
-                       "text_key": text_key(p["content_hash"], p["text_chars"] or 0)})
+                       "text_key": text_key(p["content_hash"], p["text_chars"] or 0, media_ids(p.get("media")))})
     voices = named_voices(shaped)
     return voice_sources(voices) if len(voices) == 1 else voices
 
@@ -290,7 +290,8 @@ def confirmed_owners(cur: Cursor) -> Dict[str, str]:
 def voiced(row: Sequence[Any], voice: Optional[str], content_hash: Optional[str]) -> Dict[str, Any]:
     """An item row's post (_ITEM_COLUMNS) as story_voices reads it, with its voice and content hash."""
     return {"source_id": str(row[4]), "name": row[5], "platform": row[6], "handle": row[20], "voice": voice,
-            "content_hash": content_hash, "text_chars": row[11], "author": row[18], "reposted_by": row[19]}
+            "content_hash": content_hash, "text_chars": row[11], "author": row[18], "reposted_by": row[19],
+            "media": row[13]}
 
 
 def voice_sources(voices: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
