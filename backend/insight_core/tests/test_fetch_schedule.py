@@ -19,7 +19,9 @@ from insight_core.ingestion.schedule import (
     CadenceStats,
     CadenceTier,
     DecisionKind,
+    TIER_INTERVAL_MAX,
     backoff_delay,
+    cadence_gap,
     cadence_stats,
     decide_fetch,
     fetch_interval,
@@ -311,6 +313,64 @@ class CadenceStatsTests(unittest.TestCase):
         self.assertEqual(s.post_count, 0)
         self.assertEqual(s.max_posts_per_fetch, 20)
         self.assertIsNone(s.override_hours)
+
+
+class CadenceGapTests(unittest.TestCase):
+    """0301: the usual gap is the median of the gaps between the newest distinct publication times."""
+
+    def test_one_old_evergreen_item_moves_no_median(self):
+        published = [NOW - i * D for i in range(19)] + [datetime(2016, 8, 22, tzinfo=timezone.utc)]
+        self.assertEqual(cadence_gap(published), (D, 20))
+
+    def test_a_daily_publisher_with_an_evergreen_item_is_fetched_daily(self):
+        """End to end, the pure half: the gap, its tier and the interval (the mean made this the 21-day cap)."""
+        published = [NOW - i * D for i in range(19)] + [datetime(2020, 12, 21, tzinfo=timezone.utc)]
+        gap, samples = cadence_gap(published)
+        tier = tier_for(gap, samples)
+        self.assertEqual(tier, CadenceTier.MEDIUM)
+        self.assertEqual(fetch_interval(stats(mean_gap=gap, sample_size=samples, tier=tier), RSS), (D, "tier"))
+
+    def test_shared_timestamps_are_one_sample_not_gaps_of_zero(self):
+        published = [NOW] * 8 + [NOW - D] * 8 + [NOW - 2 * D] * 4
+        self.assertEqual(cadence_gap(published), (D, 3))
+
+    def test_a_batch_stamped_seconds_apart_is_one_moment(self):
+        """Posts stamped when fetched (microseconds to seconds apart) are one sample per batch, never gaps of ~0."""
+        batch = [timedelta(microseconds=11 * i, seconds=i) for i in range(10)]
+        published = [NOW - day * D + step for day in range(5) for step in batch]
+        self.assertEqual(cadence_gap(published), (D, 5))
+
+    def test_a_chain_of_close_times_is_one_moment_and_a_real_minute_apart_is_two(self):
+        chain = [NOW + i * timedelta(seconds=50) for i in range(10)]   # each within a minute of the one before
+        self.assertEqual(cadence_gap(chain + [NOW - 6 * H, NOW - 12 * H]), (6 * H, 3))
+        apart = [NOW, NOW - timedelta(seconds=61), NOW - timedelta(seconds=122)]
+        self.assertEqual(cadence_gap(apart), (timedelta(seconds=61), 3))
+
+    def test_one_shared_timestamp_is_no_cadence(self):
+        self.assertEqual(cadence_gap([NOW] * 10), (None, 1))
+        self.assertEqual(cadence_gap([NOW, NOW - H, None]), (None, 2))
+
+    def test_even_number_of_gaps_takes_the_middle_two(self):
+        self.assertEqual(cadence_gap([NOW, NOW - 2 * H, NOW - 5 * H, NOW - 30 * H]), (3 * H, 4))
+
+    def test_only_the_newest_window_counts(self):
+        recent = [NOW - i * 3 * H for i in range(20)]
+        old = [NOW - 100 * D - i * 50 * D for i in range(30)]
+        self.assertEqual(cadence_gap(old + recent), (3 * H, 20))
+        self.assertEqual(cadence_gap(recent, window=5), (3 * H, 5))
+
+    def test_naive_times_read_as_utc(self):
+        naive = [datetime(2026, 10, 9, 12), datetime(2026, 10, 9, 6)]
+        self.assertEqual(cadence_gap(naive + [NOW - 12 * H]), (6 * H, 3))
+
+    def test_a_usual_gap_under_seven_days_is_fetched_at_least_every_84_hours(self):
+        """The rule 0301 states instead of a separate recency cap: the interval formula already bounds it."""
+        for gap in (H, 6 * H, D, 3 * D, 6 * D, 7 * D):
+            with self.subTest(gap=gap):
+                interval, _ = fetch_interval(stats(mean_gap=gap, tier=tier_for(gap, 20)), RSS)
+                self.assertLessEqual(interval, 84 * H)
+        interval, _ = fetch_interval(stats(mean_gap=200 * D, tier=CadenceTier.SLOW), RSS)
+        self.assertEqual(interval, TIER_INTERVAL_MAX, "a source that truly posts twice a year keeps the cap")
 
 
 class TierForTests(unittest.TestCase):

@@ -180,10 +180,14 @@ weakened one needs a known gap with its reason.
    empty fetch counts), or will within 10 minutes (a fetch is recorded when it ends, a tick
    starts on the hour, so an hourly source is due every tick) → fetched, otherwise deferred
 
-The interval comes from the mean gap between the source's latest 20 posts (half the gap,
-clamped to 24h..21d; 24h probation while there are fewer than 3 dated posts; 168h minimum
-for yt-dlp), capped by a backlog guard: a fast feed is polled before its window (the mean
-gap times the posts it exposes) is a quarter full, but not more than hourly.
+The interval comes from the source's usual gap (0301): the median of the gaps between its
+newest 20 publication moments (a moment: a distinct publication time; times within 60 s of
+the one before are one moment). One old evergreen item is one long gap and moves no median;
+a batch stamped at one time is one sample. Interval = min(gap, max(gap/2, 24h)), clamped
+to 1h..21d (6h probation under 3 moments; 168h minimum for yt-dlp), capped by a backlog
+guard: a fast feed is polled before its window (the gap times the posts it exposes) is a
+quarter full, but not more than hourly. A usual gap under 7 days is fetched at least every
+84h.
 `sources.fetch_interval_hours_override` replaces all of that for one source.
 
 ### Scheduler (run_scheduler.py, the ingestion container)

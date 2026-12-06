@@ -43,6 +43,8 @@ What to fetch.
   marks hide for 90 days from then.
 - Cadence (0019): `mean_gap_seconds`, `cadence_sample_size`, `cadence_tier`
   (`fast|medium|slow|unknown`), `cadence_computed_at`, `fetch_interval_hours_override`.
+  Since 0301 (migration 0193) `mean_gap_seconds` holds the usual gap: the median of the gaps
+  between the newest 20 publication moments; `cadence_sample_size` counts those moments.
 
 ### source_fetch_state
 One row per source: the scheduler's memory. Last attempt, success, outcome

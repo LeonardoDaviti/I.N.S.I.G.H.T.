@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 # the schedule is not imported at load time; test_repo_fetch_state pins SQL tier == tier_for.
 FAST_BELOW_SECONDS = 12 * 3600
 MEDIUM_UP_TO_SECONDS = 7 * 24 * 3600
+SAME_MOMENT_SECONDS = 60    # schedule.SAME_MOMENT: a publication time this close to the one before is the same moment
 
 MAX_ERROR_LENGTH = 2000
 # defined with the kept statistics (repo_post_stats)
@@ -110,22 +111,40 @@ def _error_text(error: Optional[str]) -> Optional[str]:
     return error if len(error) <= MAX_ERROR_LENGTH else error[:MAX_ERROR_LENGTH] + "..."
 
 
-# The cadence refresh. {source_filter} is either empty or "AND source_id = ANY(...)". Migration 0019 runs a
-# literal copy of this once. cadence_sample_size counts DISTINCT publication timestamps, not posts: a feed that
-# stamps a batch with one time has a mean gap of 0 and would be polled hourly, so it stays `unknown`.
+# The cadence refresh. {source_filter} is either empty or "AND source_id = ANY(...)". Migrations 0019 and 0193 run
+# literal copies of it once (test_repo_fetch_state pins 0193 to it). The usual gap is the MEDIAN of the gaps between a
+# source's newest `window` publication MOMENTS (schedule.cadence_gap is the same rule in Python): a moment is a distinct
+# publication time, and a time within `same_moment` seconds of the one before it is the same moment (a batch stamped
+# when it was fetched, a few microseconds or seconds apart). One old evergreen item among the newest posts is one long
+# gap and moves no median (a mean over the span made a daily publisher look like it posts every few months), and a
+# batch is one sample, not n gaps of ~0 (polled hourly). cadence_sample_size counts the moments read; under
+# `min_samples` the source stays `unknown`.
 _REFRESH_CADENCE_SQL = """
-WITH ranked AS (
-    SELECT source_id, published_at,
-           row_number() OVER (PARTITION BY source_id ORDER BY published_at DESC) AS rn
+WITH stamps AS (
+    SELECT DISTINCT source_id, published_at
     FROM posts
     WHERE published_at IS NOT NULL {post_filter}
-), agg AS (
+), moments AS (
+    SELECT source_id, published_at,
+           EXTRACT(EPOCH FROM (published_at
+                               - lag(published_at) OVER (PARTITION BY source_id ORDER BY published_at))) AS since
+    FROM stamps
+), ranked AS (
+    SELECT source_id, published_at,
+           row_number() OVER (PARTITION BY source_id ORDER BY published_at DESC) AS rn
+    FROM moments
+    WHERE since IS NULL OR since > %(same_moment)s
+), steps AS (
     SELECT source_id,
-           count(DISTINCT published_at)::int AS samples,
-           EXTRACT(EPOCH FROM (max(published_at) - min(published_at)))
-               / NULLIF(count(*) - 1, 0) AS gap
+           EXTRACT(EPOCH FROM (published_at
+                               - lag(published_at) OVER (PARTITION BY source_id ORDER BY published_at))) AS step
     FROM ranked
     WHERE rn <= %(window)s
+), agg AS (
+    SELECT source_id,
+           count(*)::int AS samples,
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY step) AS gap
+    FROM steps
     GROUP BY source_id
 ), target AS (
     SELECT s2.id,
@@ -433,14 +452,16 @@ class FetchStateRepository:
         min_samples: int = 3,
         source_ids: Optional[Sequence[str]] = None,
     ) -> int:
-        """Recompute mean gap, sample size and tier from the latest `window` dated posts.
+        """Recompute the usual gap (mean_gap_seconds: the median of the gaps between the newest `window` publication
+        moments, schedule.cadence_gap), sample size and tier.
 
-        Sources with fewer than `min_samples` distinct publication timestamps get tier 'unknown' and a NULL mean
-        gap. `source_ids` scopes the refresh; None refreshes every source. Returns rows updated.
+        Sources with fewer than `min_samples` moments get tier 'unknown' and a NULL gap.
+        `source_ids` scopes the refresh; None refreshes every source. Returns rows updated.
         """
         params: Dict[str, Any] = {
             "window": int(window),
             "min_samples": int(min_samples),
+            "same_moment": SAME_MOMENT_SECONDS,
             "fast_below": FAST_BELOW_SECONDS,
             "medium_up_to": MEDIUM_UP_TO_SECONDS,
         }

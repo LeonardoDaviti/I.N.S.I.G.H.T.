@@ -4,6 +4,7 @@ on the live DB; every assertion is scoped to the test's own scratch rows.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -16,8 +17,14 @@ import psycopg
 
 from insight_core.db.repo_fetch_state import PAGE_READS_IN_HEALTH, FetchStateRepository
 from insight_core.ingestion.schedule import (
+    CADENCE_WINDOW,
+    FAST_BELOW,
+    MEDIUM_UP_TO,
+    MIN_CADENCE_SAMPLES,
+    SAME_MOMENT,
     DecisionKind,
     FetchDecision,
+    cadence_gap,
     tier_for,
 )
 from insight_core.ingestion.types import FetchOutcome, OutcomeStatus, Trigger
@@ -197,6 +204,88 @@ class FetchStateRepositoryTests(unittest.TestCase):
         for sid, gap in sources.items():
             with self.subTest(gap=gap):
                 self.assertEqual(view[sid]["cadence_tier"], tier_for(gap, 3).value)
+
+    def gap_of(self, sid: str):
+        row = next(r for r in self.repo.load_schedule_view(self.cur) if r["id"] == sid)
+        return row["mean_gap_seconds"], row["cadence_sample_size"], row["cadence_tier"]
+
+    def test_one_old_evergreen_item_does_not_make_a_daily_publisher_slow(self):
+        """0301: a daily publisher whose newest posts hold one item from years ago keeps its daily gap (the mean over
+        the span made it ~250 days and put it at the 21-day cap)."""
+        evergreen = datetime(2016, 8, 22, tzinfo=timezone.utc)
+        self.add_posts(self.source, [NOW - i * 24 * H for i in range(19)] + [evergreen])
+        self.repo.refresh_cadence(self.cur, source_ids=[self.source])
+        gap, samples, tier = self.gap_of(self.source)
+        self.assertAlmostEqual(gap, 24 * 3600, places=3)
+        self.assertEqual((samples, tier), (20, "medium"))
+
+    def test_posts_sharing_one_time_are_one_sample_not_gaps_of_zero(self):
+        """0301: ten posts stamped at each of three daily times read as daily, not as a gap of ~0 (polled hourly)."""
+        self.add_posts(self.source, [NOW - day * 24 * H for day in range(3) for _ in range(10)])
+        self.repo.refresh_cadence(self.cur, source_ids=[self.source])
+        gap, samples, tier = self.gap_of(self.source)
+        self.assertAlmostEqual(gap, 24 * 3600, places=3)
+        self.assertEqual((samples, tier), (3, "medium"))
+        from insight_core.db.repo_fetch_state import SAME_MOMENT_SECONDS
+        self.assertEqual(SAME_MOMENT_SECONDS, SAME_MOMENT.total_seconds(), "the SQL's literal is the schedule's")
+
+    def test_a_batch_stamped_seconds_apart_is_one_moment(self):
+        """0301: posts stamped when fetched, microseconds to seconds apart, are one sample per batch: a source whose
+        batches come daily reads as daily, not as a gap of ~2 s (polled hourly)."""
+        batch = [timedelta(microseconds=137 * i) + timedelta(seconds=2 * i) for i in range(8)]
+        self.add_posts(self.source, [NOW - day * 24 * H + step for day in range(4) for step in batch])
+        self.repo.refresh_cadence(self.cur, source_ids=[self.source])
+        gap, samples, tier = self.gap_of(self.source)
+        self.assertAlmostEqual(gap, 24 * 3600, places=3)
+        self.assertEqual((samples, tier), (4, "medium"))
+
+    def test_sql_gap_matches_cadence_gap(self):
+        """The refresh's SQL and schedule.cadence_gap are one rule: the same gap and samples on the same posts."""
+        old = datetime(2020, 12, 21, tzinfo=timezone.utc)
+        cases = {
+            "daily + evergreen": [NOW - i * 24 * H for i in range(19)] + [old],
+            "even count": [NOW, NOW - 2 * H, NOW - 5 * H, NOW - 30 * H],
+            "bursty": [NOW, NOW - H, NOW - 2 * H, NOW - 9 * 24 * H, NOW - 9 * 24 * H - H, NOW - 40 * 24 * H],
+            "shared times": [NOW] * 5 + [NOW - 6 * H] * 5 + [NOW - 7 * H],
+            "past the window": ([NOW - i * 3 * H for i in range(CADENCE_WINDOW)]
+                                + [old - i * 400 * H for i in range(30)]),
+            "too few": [NOW, NOW, NOW - H],
+            "near-shared": [NOW + timedelta(seconds=i) for i in range(30)] + [NOW - 5 * H, NOW - 9 * H, NOW - 30 * H],
+            "at the moment's edge": [NOW, NOW - SAME_MOMENT, NOW - 2 * SAME_MOMENT - timedelta(seconds=1),
+                                     NOW - 3 * H, NOW - 7 * H],
+        }
+        sources = {}
+        for name, published in cases.items():
+            sid = insert_scratch_source(self.cur)
+            self.add_posts(sid, published)
+            sources[sid] = name
+        self.repo.refresh_cadence(self.cur, source_ids=list(sources))
+        for sid, name in sources.items():
+            with self.subTest(case=name):
+                gap, samples, tier = self.gap_of(sid)
+                expected, expected_samples = cadence_gap(cases[name])
+                self.assertEqual(samples, expected_samples)
+                if expected is None:
+                    self.assertIsNone(gap)
+                else:
+                    self.assertAlmostEqual(gap, expected.total_seconds(), places=3)
+                self.assertEqual(tier, tier_for(expected, expected_samples).value)
+
+    def test_migration_0193_is_the_refresh_with_its_defaults(self):
+        """0193 recomputes every source once at deploy with a literal copy of the refresh: the same statement."""
+        from insight_core.db import repo_fetch_state
+        folder = Path(repo_fetch_state.__file__).resolve().parent / "migrations"
+        migration = (folder / "0193_cadence_median.sql").read_text()
+        literal = repo_fetch_state._REFRESH_CADENCE_SQL.format(post_filter="", source_filter="")
+        for name, value in {"window": CADENCE_WINDOW, "min_samples": MIN_CADENCE_SAMPLES,
+                            "same_moment": int(SAME_MOMENT.total_seconds()),
+                            "fast_below": int(FAST_BELOW.total_seconds()),
+                            "medium_up_to": int(MEDIUM_UP_TO.total_seconds())}.items():
+            literal = literal.replace(f"%({name})s", str(value))
+
+        def words(sql: str) -> str:
+            return " ".join(re.sub(r"--[^\n]*", " ", sql).replace(";", " ").split())
+        self.assertEqual(words(migration), words(literal))
 
     # load_schedule_view ----------------------------------------------------------------
 
