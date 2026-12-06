@@ -135,16 +135,21 @@ class EmptyFetchTests(unittest.TestCase):
         self.assertEqual(posts.warning, "12 of 15 videos skipped: 12 the bot check")
         self.assertIsNone(checked_fetch([{"url": "a"}] * 9, 15, Counter({"the bot check": 6})).warning)
 
-    def test_a_channel_whose_every_video_hit_the_bot_check_fails_with_that_reason(self):
+    def test_a_channel_whose_every_video_hit_the_bot_check_keeps_its_feed_videos(self):
+        # 0300 changed this: the videos come from the channel's public feed, so the bot check on their details is
+        # said in the run's warning and the videos are kept; only the feed failing fails the fetch
+        from pathlib import Path
+        feed = (Path(__file__).parent / "fixtures" / "youtube" / "channel_feed.atom").read_text()
         service = YouTubeService("postgresql:///unused")
-        service._list_channel_entries = lambda url, limit=None: [{"id": f"vid{n:08d}"} for n in range(4)]
+        service.feed_url = lambda handle, channel_id=None: ("https://www.youtube.com/feeds/videos.xml?channel_id=x", None)
+        service._fetch_text = lambda url, max_bytes=None: feed
 
-        def blocked(video, handle):
+        def blocked(video):
             raise ValueError("yt-dlp failed (1): ERROR: [youtube] x: Sign in to confirm you're not a bot")
-        service._build_video_post = blocked
-        with self.assertRaises(EmptyFetch) as caught:
-            service.fetch_live_posts("https://www.youtube.com/@a-channel", 4)
-        self.assertEqual(str(caught.exception), "every item was skipped (4 videos): 4 the bot check")
+        service._get_video_details = blocked
+        got = service.fetch_live_posts("https://www.youtube.com/@a-channel", 4)
+        self.assertGreater(len(got), 0)
+        self.assertIn("bot check", got.warning or "")
 
     def test_the_runner_records_it_as_a_failure_with_backoff_and_the_warning_in_the_job(self):
         def empty(source, limit):
