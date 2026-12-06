@@ -1,8 +1,9 @@
-"""The day spread over its hours (0303): a reading call starts only inside its hour's allowance (budget/24 plus what
-earlier hours of the same UTC day left, at most CARRY_HOURS' worth). Listings first: a listing starts while the hour
-has an action left (its overrun is the next hours' debt); a thread only when its whole round fits and still leaves
-the listings their share. A call that does not fit is "hour"-limited until the next hour, never a pause. The day's
-total never rises. No Docker, no network:  python3 -m unittest browser.tests.test_pace_hours -v
+"""The day spread over its hours (0303): each hour allows budget/24, in two parts (THREAD_SHARE for threads, the rest
+for listings), each carrying what earlier hours of the same UTC day left, at most CARRY_HOURS of it. A part is held
+for its kind while that kind is due (asked within DUE_S); otherwise the other kind may use its leftover. A listing
+starts with one action left (its overrun is a debt); a thread when its whole round fits. A call that does not fit is
+"hour"-limited until the next hour, never a pause. The day's total never rises.
+No Docker, no network:  python3 -m unittest browser.tests.test_pace_hours -v
 """
 from __future__ import annotations
 
@@ -37,12 +38,13 @@ class Clock:
 
 def _pace(at=T0 + 12 * H, budget=300, path=None):
     clock = Clock(at)
-    return pace.Pace(path, gap=(3.0, 3.0), budget=budget, clock=clock, sleep=clock.sleep, rand=lambda a, b: a), clock
+    p = pace.Pace(path, gap=(3.0, 3.0), budget=budget, clock=clock, sleep=clock.sleep, rand=lambda a, b: a)
+    return p, clock
 
 
-async def _acts(p, n, site="reddit"):
+async def _acts(p, n, kind="listing", site="reddit"):
     for _ in range(n):
-        await p.act(site)
+        await p.act(site, kind)
 
 
 def _reason(p, **kw):
@@ -53,98 +55,129 @@ def _reason(p, **kw):
     return None, None
 
 
+def _parts(p):
+    hour = p.state("reddit")["hour"]
+    return hour["listings_left"], hour["threads_left"]
+
+
 class Allowance(unittest.TestCase):
-    def test_the_hours_sum_to_the_day(self):
+    def setUp(self):
+        self.window = pace.WINDOW_ACTIONS
+        pace.WINDOW_ACTIONS = 10_000   # the window is test_pace's; here only the hour limits
+        self.addCleanup(setattr, pace, "WINDOW_ACTIONS", self.window)
+
+    def test_the_hours_sum_to_the_day_and_split_in_two_parts(self):
         p, _ = _pace()
         for budget in (300, 450, 7, 1, 2000):
             p.budget = budget
             self.assertEqual(sum(p.allowance(h) for h in range(24)), budget)
+            self.assertEqual(sum(sum(p.shares(h)) for h in range(24)), budget)
         p.budget = 300
-        self.assertEqual({p.allowance(h) for h in range(24)}, {12, 13})
+        self.assertEqual({p.shares(h) for h in range(24)}, {(7, 5), (8, 5)})   # 12 or 13 an hour, 5 for threads
 
-    def test_a_listing_stops_at_the_hours_allowance_until_the_next_hour_never_a_pause(self):
-        p, clock = _pace()                        # 12:00, a fresh hour: 12 or 13 actions, no carry
-        allowed = p.allowance(int(clock.now // H))
-        asyncio.run(_acts(p, allowed))
+    def test_a_listing_stops_at_its_part_while_threads_are_due_never_a_pause(self):
+        p, clock = _pace()                                  # 12:00: listings 7, threads 5
+        p.check("reddit", need=3, kind="thread")            # a thread asked: threads are due
+        asyncio.run(_acts(p, 1, "thread"))
+        p.check("reddit", need=9, kind="listing")
+        asyncio.run(_acts(p, 7))
         reason, until = _reason(p, need=9, kind="listing")
         self.assertEqual((reason, until), ("hour", T0 + 13 * H))
         self.assertIsNone(p.state("reddit")["paused_until"])
         self.assertEqual(p.today()["limited"], 0)
-        p.check("reddit")                         # no kind (a render, a login): the hour does not gate it
+        p.check("reddit")                                   # no kind (a render, a login): never gated by the hour
+        self.assertEqual(_parts(p), (0, 4))                 # the threads' part is held for them
+        p.check("reddit", need=4, kind="thread")
         clock.now = T0 + 13 * H
         p.check("reddit", need=9, kind="listing")
 
-    def test_a_listing_starts_with_one_action_left_and_its_overrun_is_the_next_hours_debt(self):
+    def test_with_no_thread_due_a_listing_uses_the_threads_part(self):
         p, clock = _pace()
-        allowed = p.allowance(12)
-        asyncio.run(_acts(p, allowed - 1))
-        p.check("reddit", need=9, kind="listing")   # one left: the listing starts
-        asyncio.run(_acts(p, 9))                    # and spends 8 more than the hour had
-        clock.now = T0 + 13 * H
-        hour = p.state("reddit")["hour"]
-        self.assertEqual((hour["carry"], hour["left"]), (-8, p.allowance(13) - 8))
+        asyncio.run(_acts(p, 7))
+        p.check("reddit", need=9, kind="listing")           # threads never asked: their 5 are free
+        asyncio.run(_acts(p, 5))
+        self.assertEqual(_reason(p, need=9, kind="listing")[0], "hour")
 
-    def test_a_thread_reads_only_what_the_listings_leave(self):
-        p, clock = _pace()                          # a fresh hour: 12 left, under a thread's 21 + 8
-        self.assertEqual(_reason(p, need=21, kind="thread")[0], "hour")
-        p.check("reddit", need=9, kind="listing")   # the same hour still lets a listing start
-        clock.now = T0 + 15 * H                     # three quiet hours: 2 hours' worth carried (25) + 13 = 38
-        hour = p.state("reddit")["hour"]
-        self.assertEqual((hour["carry"], hour["left"]), (25, 25 + p.allowance(15)))
-        p.check("reddit", need=21, kind="thread")   # 38 >= 21 + 8
-        asyncio.run(_acts(p, 10))                   # listings spent 10: 28 left, under 29
-        self.assertEqual(_reason(p, need=21, kind="thread")[0], "hour")
+    def test_a_thread_has_its_part_however_busy_the_listings(self):
+        p, clock = _pace()
+        p.check("reddit", need=3, kind="thread")            # a thread is due (the discussions pass asked)
+        p.check("reddit", need=9, kind="listing")           # listings are due
+        asyncio.run(_acts(p, 7))
+        self.assertEqual(_reason(p, need=9, kind="listing")[0], "hour")
+        p.check("reddit", need=3, kind="thread")            # 5 held for threads
+        asyncio.run(_acts(p, 3, "thread"))
+        p.check("reddit", need=2, kind="thread")
+        self.assertEqual(_reason(p, need=3, kind="thread")[0], "hour")   # 2 left: a 3-action read waits
+
+    def test_with_no_listing_due_a_thread_uses_the_listings_part(self):
+        p, clock = _pace()
+        p.check("reddit", need=12, kind="thread")           # 5 + the listings' 7 (no listing asked)
+        p.check("reddit", need=9, kind="listing")           # now listings are due
+        self.assertEqual(_reason(p, need=12, kind="thread")[0], "hour")
+        clock.now += pace.DUE_S + 1                          # listings stopped asking: their part is free again
+        p.check("reddit", need=12, kind="thread")
+
+    def test_a_thread_bigger_than_its_part_waits_for_the_part_to_fill(self):
+        p, clock = _pace()
         p.check("reddit", need=9, kind="listing")
-        p.check("reddit", need=5, kind="thread")    # a small read still fits: 5 + 8 <= 28
+        self.assertEqual(_reason(p, need=21, kind="thread")[0], "hour")
+        clock.now = T0 + 15 * H                              # three hours: 10 carried (2 hours of 5) + 5 = 15
+        p.check("reddit", need=9, kind="listing")
+        self.assertEqual(_parts(p)[1], 15)
+        p.check("reddit", need=21, kind="thread")           # bigger than any part: a full part lets it start
 
-    def test_unused_hours_carry_two_hours_at_most_and_never_into_the_next_day(self):
+    def test_a_listings_overrun_is_its_next_hours_debt(self):
+        p, clock = _pace()
+        p.check("reddit", kind="thread")                    # threads due: no lending this hour
+        asyncio.run(_acts(p, 6))
+        p.check("reddit", need=9, kind="listing")           # one left: the listing starts
+        asyncio.run(_acts(p, 9))                            # and spends 8 more than its part
+        self.assertEqual(_parts(p), (0, 0))                 # the overrun took the threads' unspent part first
+        clock.now = T0 + 13 * H
+        self.assertEqual(_parts(p), (p.shares(13)[0] - 3, 5))   # the rest (3) is the listings' debt
+
+    def test_each_part_carries_two_hours_at_most_and_never_into_the_next_day(self):
         p, clock = _pace(at=T0 + 20 * H)
         p.check("reddit")
         clock.now = T0 + 23 * H
-        self.assertEqual(p.state("reddit")["hour"]["carry"], 25)
-        clock.now = T0 + 24 * H + 60                # midnight: the unused carry is gone
+        self.assertEqual(p.state("reddit")["hour"]["carry"], 15 + 10)   # listings 2 h of 7.5, threads 2 h of 5
+        self.assertEqual(_parts(p), (15 + p.shares(23)[0], 10 + 5))
+        clock.now = T0 + 24 * H + 60                        # midnight: the unused carry is gone
         self.assertEqual(p.state("reddit")["hour"]["carry"], 0)
-        clock.now = T0 + 25 * H
-        self.assertEqual(p.state("reddit")["hour"]["carry"], p.allowance(0))
 
     def test_a_debt_survives_midnight(self):
         p, clock = _pace(at=T0 + 23 * H)
-        asyncio.run(_acts(p, p.allowance(23) + 6))
+        asyncio.run(_acts(p, 13 + 6))
         clock.now = T0 + 24 * H
         self.assertEqual(p.state("reddit")["hour"]["carry"], -6)
 
-    def test_the_day_never_reads_more_than_its_budget(self):
-        """A reader asking all day long (listings, threads, ever more): the day ends at the budget, spread so no
-        hour reads more than its allowance and two hours' carry plus one round's overrun."""
+    def test_a_busy_day_reads_both_kinds_every_hour_and_never_more_than_its_budget(self):
         p, clock = _pace(at=T0)
-        per_hour = {}
+        rounds, threads, spent = {}, {}, [0]
 
         async def reader():
             while clock.now < T0 + 24 * H:
-                for kind, need, spend in (("thread", 21, 6), ("listing", 9, 3)):
+                hour = int((clock.now - T0) // H)
+                for kind, need, spend, seen in (("listing", 9, 8, rounds), ("thread", 3, 2, threads)):
                     try:
                         p.check("reddit", need=need, kind=kind)
-                    except pace.Limited as exc:
-                        if exc.reason == "budget":
-                            return
+                    except pace.Limited:
                         continue
-                    for _ in range(spend):
-                        try:
-                            await p.act("reddit")
-                        except pace.Limited:
-                            return
-                        per_hour[int((clock.now - T0) // H)] = per_hour.get(int((clock.now - T0) // H), 0) + 1
+                    await _acts(p, spend, kind)
+                    spent[0] += spend
+                    seen[hour] = seen.get(hour, 0) + 1
                 clock.now += 300
         asyncio.run(reader())
-        self.assertLessEqual(sum(per_hour.values()), 300)
-        self.assertGreaterEqual(len(per_hour), 22)              # read through the day, not by 07:00
-        self.assertLessEqual(max(per_hour.values()), 13 + 25 + 9)
+        self.assertLessEqual(spent[0], 300)
+        self.assertEqual((len(rounds), len(threads)), (24, 24))   # listings and threads in every hour
+        self.assertGreaterEqual(sum(threads.values()), 48)
 
     def test_a_restart_keeps_the_hour(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "pace.json")
             p, clock = _pace(path=path)
-            asyncio.run(_acts(p, p.allowance(12)))
+            p.check("reddit", kind="thread")
+            asyncio.run(_acts(p, 7))
             again = pace.Pace(path, budget=300, clock=clock, sleep=clock.sleep)
             self.assertEqual(_reason(again, kind="listing")[0], "hour")
 
@@ -152,7 +185,8 @@ class Allowance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "pace.json")
             with open(path, "w", encoding="utf-8") as f:
-                f.write('{"sites": {"reddit": {"day": "2026-12-01", "actions": 305, "last_at": 0, "times": []}}}')
+                f.write('{"sites": {"reddit": {"day": "2026-12-01", "actions": 305, "last_at": 0, "times": [],'
+                        ' "carry": 4}}}')
             clock = Clock(T0 + 7 * H)
             p = pace.Pace(path, budget=300, clock=clock, sleep=clock.sleep)
             self.assertEqual(_reason(p, kind="listing")[0], "budget")

@@ -57,6 +57,12 @@ class Threads(unittest.TestCase):
         with mock.patch.dict(os.environ, {"INSIGHT_BROWSER_URL": ""}):
             self.assertIsNone(D.post_thread(POST_URL, {}))
 
+    def test_a_reads_clicks_are_sized_by_the_posts_comments(self):
+        # 0303: the browser's hour reserves clicks + 1 actions; a small thread asks one click, not 20
+        self.assertEqual([D.thread_clicks(n) for n in (0, 28, 60, 75, 100, 160, 388, 5000)],
+                         [1, 1, 1, 2, 5, 13, 13, 13])
+        self.assertEqual(D.thread_clicks(None), D.THREAD_CLICKS)
+
     def test_the_answer_parsed_and_capped_at_200_and_60_top_level(self):
         with mock.patch.dict(os.environ, ON):
             t = D.thread_of(POST_URL)
@@ -105,7 +111,8 @@ class Pass(_Api):
         out = self.run_pass(now, browser)
         self.assertEqual((out["planned"]["news"], out["fetched"], out["asked"]), (1, 1, 1))
         self.assertEqual([c[0] for c in browser.calls], ["thread"])
-        self.assertEqual(browser.calls[0], ("thread", "reddit", THREAD_URL, D.THREAD_CLICKS, D.CAP, D.TOP_LEVEL))
+        # the post's 28 comments: one click (0303)
+        self.assertEqual(browser.calls[0], ("thread", "reddit", THREAD_URL, 1, D.CAP, D.TOP_LEVEL))
         self.cur.execute("SELECT kept, total, task_id FROM discussion_threads WHERE post_id = %s", (pid,))
         kept, total, task_id = self.cur.fetchone()
         self.assertEqual((kept, total), (16, 30))

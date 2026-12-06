@@ -254,14 +254,18 @@ def skip_rereads(cur: Cursor, now: datetime) -> int:
     return len(rows)
 
 
-def due(cur: Cursor, now: datetime, limit: int = PASS_THREADS) -> List[Tuple[str, D.Thread, Optional[datetime]]]:
-    """The threads to fetch now, a reader's first: [(post id, thread, the post's date)]."""
+def due(cur: Cursor, now: datetime, limit: int = PASS_THREADS
+        ) -> List[Tuple[str, D.Thread, Optional[datetime], Optional[int]]]:
+    """The threads to fetch now, a reader's first: [(post id, thread, the post's date, its comment count: the last
+    fetch's total or the post's own count (a Reddit listing's), the larger; else None)]."""
     from insight_core.markx import pairing
-    cur.execute(f"""SELECT d.post_id::text, d.host, d.thread_id, d.url, {pairing.ordinary_date('p')}
+    cur.execute(f"""SELECT d.post_id::text, d.host, d.thread_id, d.url, {pairing.ordinary_date('p')},
+                           GREATEST(d.total, CASE WHEN p.metadata->'reddit'->>'comments' ~ '^[0-9]+$'
+                                                  THEN (p.metadata->'reddit'->>'comments')::int END)
                       FROM discussion_threads d JOIN posts p ON p.id = d.post_id
                      WHERE d.next_at IS NOT NULL AND d.next_at <= %s
                      ORDER BY (d.wanted_by = 'reader' AND d.fetches = 0) DESC, d.next_at LIMIT %s""", (now, limit))
-    return [(pid, D.Thread(host, tid, url), at) for pid, host, tid, url, at in cur.fetchall()]
+    return [(pid, D.Thread(host, tid, url), at, n) for pid, host, tid, url, at, n in cur.fetchall()]
 
 
 async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: Any = None) -> Dict[str, Any]:
@@ -281,7 +285,7 @@ async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: An
             if browser is None:
                 raise HttpError("Reddit threads need the browser service")
             out["requests"] += 1
-            answer = await browser.thread("reddit", url, D.THREAD_CLICKS, D.CAP, D.TOP_LEVEL)
+            answer = await browser.thread("reddit", url, D.thread_clicks(current["comments"]), D.CAP, D.TOP_LEVEL)
             browser.raise_for(answer, url)
             if answer.get("state") != "ok":
                 raise HttpError(f"Reddit's browser session: {answer.get('state')}")
@@ -298,7 +302,9 @@ async def _pass(db_url: str, now: datetime, http: Any, limiter: Any, browser: An
             return got
 
     from insight_core.ingestion.browser import BrowserBusy, BrowserLimited
-    for pid, t, at in todo:
+    current: Dict[str, Any] = {"comments": None}   # the thread being read: its comment count sizes a browser read
+    for pid, t, at, comments in todo:
+        current["comments"] = comments
         try:
             parsed = await D.read(t, get)
         except BrowserBusy:   # the owner is logging in: the thread stays due, nothing failed
